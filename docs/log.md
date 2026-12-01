@@ -11,6 +11,17 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-01 — keycloak-operator: managed-by is Helm, not quarkus
+
+**keycloak-operator**: `templates/operator.yaml` carried upstream's hardcoded
+`app.kubernetes.io/managed-by: quarkus` on the ServiceAccount, the Service, the Deployment and the
+Deployment's pod template. Helm installs these objects, so the label was false, and Helm 4's uninstall deletes
+only resources labelled `managed-by=Helm`: under Helm 4, removing the operator would have left those three
+objects behind. The label is now `{{ .Release.Service }}` (renders `Helm`), the third documented modification in
+`helm/keycloak-operator/VENDOR.md`. Charts here do not override `managed-by`. Rendered output differs only in
+those four lines; the selectors still hold only `app.kubernetes.io/name`. No version change; it ships with the
+next release.
+
 ## 2026-11-15 — keycloak: opt-in CNPG volume-snapshot backups; reuse-values gate covers every release
 
 **keycloak**: `db.cloudnativepg.backup.volumeSnapshot.className` renders the Cluster's
