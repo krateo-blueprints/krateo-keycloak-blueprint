@@ -1,0 +1,65 @@
+# Published versions of this repo's charts that must not be pinned.
+#
+# A tag cannot be withdrawn: it stays in the registry and looks like any other release. This list is
+# how a release is marked bad WHERE A PINNING SESSION WILL SEE IT -- installer's CI reads it (once this
+# repo is listed in installer's .github/retraction-sources.yaml) and refuses a pin on a listed version.
+#
+# `charts` names the CHART, as in the `chart:` field of installer's component-pins.yaml. This repo
+# publishes two charts, from one tag each release:
+#
+#     keycloak            (blueprints channel)
+#     keycloak-operator   (operators channel)
+#
+# THE RULE FOR ADDING AN ENTRY: retract what is ACTIVELY HARMFUL, not what is merely superseded. A
+# version a consumer legitimately holds today stays available; the list must not become a way to push
+# upgrades. And `use:` MUST ALREADY BE PUBLISHED when the entry lands.
+retracted:
+  - version: 0.1.4
+    charts:
+      - keycloak
+    use: 0.4.1
+    reason: >-
+      Two defects. (1) bootstrapAdmin is enabled with secret.create=true and password "change-me" by
+      default, so a default install creates a master-realm admin with a publicly known password; the
+      operator applies it on the server's first start and it persists in Keycloak's database, so a later
+      upgrade does not change it (fixed in 0.2.1, #11). (2) values.schema.json's root
+      `required: [keycloak, db]` becomes mandatory on the generated Composition CRD, so the apiserver
+      rejects the partial CR an umbrella emits; on demo (0.2.3) this froze all 108 components (fixed in
+      0.2.5, #15).
+  - version: 0.2.0
+    charts:
+      - keycloak
+    use: 0.4.1
+    reason: >-
+      Same two defects as 0.1.4: the default bootstrap admin password "change-me" (fixed in 0.2.1, #11)
+      and the root `required: [keycloak, db]` that makes the apiserver reject an umbrella's partial CR
+      (fixed in 0.2.5, #15).
+  - version: 0.2.1
+    charts:
+      - keycloak
+    use: 0.4.1
+    reason: >-
+      Root `required: [keycloak, db]` in values.schema.json: the apiserver rejects the partial CR an
+      umbrella emits, which froze all 108 components on demo when measured on 0.2.3 (fixed in 0.2.5, #15).
+  - version: 0.2.2
+    charts:
+      - keycloak
+    use: 0.4.1
+    reason: >-
+      Same as 0.2.1: root `required: [keycloak, db]` makes the apiserver reject an umbrella's partial CR
+      (fixed in 0.2.5, #15).
+  - version: 0.2.3
+    charts:
+      - keycloak
+    use: 0.4.1
+    reason: >-
+      Measured on demo: root `required: [keycloak, db]` made the apiserver reject the umbrella's CR
+      (`spec.db: Required value, spec.keycloak: Required value`) and all 108 components froze (fixed in
+      0.2.5, #15).
+  - version: 0.2.4
+    charts:
+      - keycloak
+    use: 0.4.1
+    reason: >-
+      Same as 0.2.3: root `required: [keycloak, db]` makes the apiserver reject an umbrella's partial CR
+      (fixed in 0.2.5, #15).

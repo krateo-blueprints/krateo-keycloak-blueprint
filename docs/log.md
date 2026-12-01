@@ -11,6 +11,17 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-01 — retracted-versions.yaml: keycloak 0.1.4 to 0.2.4 must not be pinned
+
+**retracted-versions.yaml** at the repo root lists published chart versions that must not be pinned. A tag cannot be
+withdrawn, so this is how a release is marked bad where a pinning session will see it: installer's CI refuses a pin on a
+listed version once this repo is declared in installer's `.github/retraction-sources.yaml`. An empty list means no known
+actively-harmful version; an absent file means no information.
+
+Entries, all chart `keycloak`, all with `use: 0.4.1`:
+- **0.1.4 and 0.2.0**: the default bootstrap admin password `change-me` (fixed in 0.2.1, #11) plus the root `required`.
+- **0.2.1 to 0.2.4**: the root `required: [keycloak, db]` that froze demo (fixed in 0.2.5, #15).
+
 ## 2026-12-01 — keycloak-operator: managed-by is Helm, not quarkus
 
 **keycloak-operator**: `templates/operator.yaml` carried upstream's hardcoded
