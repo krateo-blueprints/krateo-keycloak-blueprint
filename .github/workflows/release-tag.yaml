@@ -1,7 +1,7 @@
 # Releases this repository on every plain-semver tag, following the organisation's one publishing
 # standard (krateo-blueprints/charts PUBLISHING.md):
 #
-#   1. preflight          the tagged commit passed lint (rule 10) and CHARTS_PUBLISH_TOKEN can write
+#   1. preflight          the tagged commit passed lint (rule 10) and PACKAGES_TOKEN can write
 #                         to the index (rule 7). Nothing is packaged or pushed unless both hold.
 #   2. package-and-push   stamps CHART_VERSION from the tag (rule 4), packages EVERY chart once,
 #                         checks the indexed ones' archives and channels (rules 2 and 3), pushes
@@ -80,25 +80,25 @@ jobs:
       # depends on this job. Checking only inside the publisher would fail after GHCR already held
       # this version, leaving GHCR and the index at different versions. Same secret the publish
       # jobs send, no fallback.
-      - name: CHARTS_PUBLISH_TOKEN can write to krateo-blueprints/charts
+      - name: PACKAGES_TOKEN can write to krateo-blueprints/charts
         env:
-          GH_TOKEN: ${{ secrets.CHARTS_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN}" ]; then
-            echo "::error::secret CHARTS_PUBLISH_TOKEN is not set, so this release could not reach the"
+            echo "::error::secret PACKAGES_TOKEN is not set, so this release could not reach the"
             echo "::error::Marketplace index. Nothing has been pushed."
             exit 1
           fi
           if ! push="$(gh api repos/krateo-blueprints/charts --jq .permissions.push 2>/dev/null)"; then
-            echo "::error::CHARTS_PUBLISH_TOKEN does not authenticate: expired, revoked or mistyped. Nothing has been pushed."
+            echo "::error::PACKAGES_TOKEN does not authenticate: expired, revoked or mistyped. Nothing has been pushed."
             exit 1
           fi
           if [ "$push" != "true" ]; then
-            echo "::error::CHARTS_PUBLISH_TOKEN authenticates but cannot write to krateo-blueprints/charts. Nothing has been pushed."
+            echo "::error::PACKAGES_TOKEN authenticates but cannot write to krateo-blueprints/charts. Nothing has been pushed."
             exit 1
           fi
-          echo "CHARTS_PUBLISH_TOKEN can write to krateo-blueprints/charts"
+          echo "PACKAGES_TOKEN can write to krateo-blueprints/charts"
 
   # PUBLISHING.md rule 12: the organisation's release preflight, before anything is stamped, pushed, indexed or
   # released. It refuses a version that is not a plain X.Y.Z (rule 13's pattern, which publish-chart only applies
@@ -357,7 +357,7 @@ jobs:
       channel: blueprints
       artifact: charts-blueprints
     secrets:
-      PUBLISH_TOKEN: ${{ secrets.CHARTS_PUBLISH_TOKEN }}
+      PUBLISH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
 
   publish-operators:
     needs: package-and-push
@@ -370,4 +370,4 @@ jobs:
       channel: operators
       artifact: charts-operators
     secrets:
-      PUBLISH_TOKEN: ${{ secrets.CHARTS_PUBLISH_TOKEN }}
+      PUBLISH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
