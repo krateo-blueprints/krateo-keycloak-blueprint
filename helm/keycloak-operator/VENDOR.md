@@ -20,12 +20,20 @@ Both CRDs were verified **byte-identical** to upstream 26.6.3 on 2026-08-15.
 2. The JOSDK controller namespace env vars are driven from `.Values.watchNamespaces`
    instead of upstream's `JOSDK_WATCH_CURRENT` sentinel, making the watched namespace
    explicit rather than implicit in the release namespace.
+3. `app.kubernetes.io/managed-by: quarkus` (hardcoded upstream, on the ServiceAccount, the
+   Service, the Deployment and the Deployment's pod template: four places) →
+   `app.kubernetes.io/managed-by: {{ .Release.Service }}`, which renders as `Helm`. Helm installs
+   these objects, so `quarkus` is false, and Helm 4's uninstall deletes only resources labelled
+   `managed-by=Helm` (helm v4.3.2, `pkg/action/validate.go`): with the upstream literal, removing
+   the operator under Helm 4 would leave those three objects behind. Charts in this repository
+   do not override `managed-by`. The Deployment and Service selectors are unchanged (only
+   `app.kubernetes.io/name`), so the label is not part of any selector.
 
 Nothing else. Re-verify with:
 
     curl -sSL "$UPSTREAM/kubernetes.yml" | diff - templates/operator.yaml
 
-and expect only namespace/env differences.
+and expect only namespace, env and managed-by differences.
 
 ## Provenance note
 
@@ -33,7 +41,7 @@ Before 2026-08-15 this chart existed **only as a published artifact** at
 `ghcr.io/braghettos/charts/keycloak-operator:26.6.3`, with no source repository in any
 org — hand-pushed, vendoring third-party CRDs, and a dependency of every provisioned
 child. It was reconstructed here after verifying its CRDs against upstream. Bump by
-raising `appVersion`, re-fetching both CRDs at the new tag, and re-applying the two
+raising `appVersion`, re-fetching both CRDs at the new tag, and re-applying the three
 modifications above.
 
 ## The CRDs are rendered from templates/ (0.3.0)
