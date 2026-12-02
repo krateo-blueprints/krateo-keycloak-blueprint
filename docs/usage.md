@@ -54,7 +54,7 @@ Register the blueprint so Krateo can instantiate it. `helm/keycloak/compositiond
 `spec.chart.url` at the published OCI chart:
 
 ```console
-$ kubectl apply -f compositiondefinition-keycloak.yaml   # the stamped CD attached to the GitHub release (gh release download X.Y.Z -p compositiondefinition-keycloak.yaml)
+$ kubectl apply -f compositiondefinition.yaml   # the stamped CD attached to the GitHub release (gh release download X.Y.Z -p compositiondefinition.yaml)
 ```
 
 core-provider installs a controller for the composition kind derived from the chart —

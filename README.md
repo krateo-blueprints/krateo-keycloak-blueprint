@@ -46,7 +46,7 @@ kubectl apply --server-side -f \
 Then register the blueprint and apply a composition CR:
 
 ```bash
-kubectl apply -f compositiondefinition-keycloak.yaml   # the stamped CD attached to the GitHub release (gh release download X.Y.Z -p compositiondefinition-keycloak.yaml)
+kubectl apply -f compositiondefinition.yaml   # the stamped CD attached to the GitHub release (gh release download X.Y.Z -p compositiondefinition.yaml)
 kubectl apply -f samples/keycloak.yaml
 kubectl -n keycloak-system wait --for=condition=Ready keycloak/keycloak --timeout=5m
 ```
@@ -110,9 +110,11 @@ single plain-semver tag (`X.Y.Z`, **no** `v` prefix) matching `helm/keycloak/Cha
 git tag X.Y.Z && git push origin X.Y.Z
 ```
 
-`.github/workflows/release-tag.yaml` lints, verifies the tag matches `Chart.yaml`,
-packages, and pushes to `oci://ghcr.io/krateo-blueprints/charts/keycloak` — exactly what
-`helm/keycloak/compositiondefinition.yaml`'s `spec.chart.url` points at. After publishing, bump the
-`CompositionDefinition`'s `spec.chart.version`. `.github/workflows/lint.yaml` runs the
+`.github/workflows/release.yaml` runs on the tag: it requires that the tagged commit passed lint, then calls
+the organisation's shared `release-oci` workflow, which verifies the tag, stamps `CHART_VERSION`, packages both charts
+(`keycloak` and `keycloak-operator`), pushes them to `oci://ghcr.io/krateo-blueprints/charts/` (exactly what
+`helm/keycloak/compositiondefinition.yaml`'s `spec.chart.url` points at) and publishes them to the Marketplace index.
+Nothing is bumped by hand: the CompositionDefinition's `spec.chart.version` is stamped from the tag, and the stamped file
+is attached to the GitHub release as `compositiondefinition.yaml`. `.github/workflows/lint.yaml` runs the
 shared `lint-docs` (Krateo Documentation Standard) check on every PR. Full runbook in
 [docs/release.md](docs/release.md).

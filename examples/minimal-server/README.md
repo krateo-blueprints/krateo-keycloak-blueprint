@@ -30,7 +30,7 @@ $ kubectl create namespace keycloak-system
 Register the blueprint, then apply a composition CR:
 
 ```console
-$ kubectl apply -f compositiondefinition-keycloak.yaml   # the stamped CD attached to the GitHub release
+$ kubectl apply -f compositiondefinition.yaml   # the stamped CD attached to the GitHub release (gh release download X.Y.Z -p compositiondefinition.yaml)
 $ kubectl apply -f ../../samples/keycloak.yaml
 ```
 
