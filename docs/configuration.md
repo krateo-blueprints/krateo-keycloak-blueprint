@@ -9,7 +9,7 @@ timestamp: 2026-08-11T00:00:00Z
 
 # Configuration
 
-Everything is `chart/values.yaml`, fully typed by `chart/values.schema.json`. In the
+Everything is `helm/keycloak/values.yaml`, fully typed by `helm/keycloak/values.schema.json`. In the
 Krateo path those same values are the `spec` of the `Keycloak` composition CR
 (core-provider derives the CRD schema from `values.schema.json`), so the tables below
 double as the CR field reference.

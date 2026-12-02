@@ -10,7 +10,7 @@ timestamp: 2026-08-11T00:00:00Z
 # Release
 
 One plain-semver tag (`X.Y.Z`, **no** `v` prefix) releases the chart. The tag must match
-`chart/Chart.yaml`'s `version` — the workflow enforces it.
+`helm/keycloak/Chart.yaml`'s `version` — the workflow enforces it.
 
 ## What a tag ships
 
@@ -18,7 +18,7 @@ One plain-semver tag (`X.Y.Z`, **no** `v` prefix) releases the chart. The tag mu
 and:
 
 1. `helm lint chart` — validates the chart and its `values.schema.json`.
-2. **Verifies the git tag equals `chart/Chart.yaml`'s `version`** — a mismatch fails the
+2. **Verifies the git tag equals `helm/keycloak/Chart.yaml`'s `version`** — a mismatch fails the
    release, so the published artifact's version and the tag can never diverge.
 3. `helm package chart` — packages the chart. `helm package` does not render templates,
    so a chart requiring runtime input (like this one) still publishes.
@@ -26,7 +26,7 @@ and:
    the repository owner (lowercased), with a retry loop for GHCR first-push flakiness.
 
 The published artifact is `oci://ghcr.io/krateo-blueprints/charts/keycloak`, which is
-exactly what `compositiondefinition.yaml`'s `spec.chart.url` points at.
+exactly what `helm/keycloak/compositiondefinition.yaml`'s `spec.chart.url` points at.
 
 ## Steps
 
@@ -40,9 +40,9 @@ Then verify the workflow went green and the artifact exists:
 $ helm show chart oci://ghcr.io/krateo-blueprints/charts/keycloak --version X.Y.Z | head -3
 ```
 
-After the chart is published, bump `compositiondefinition.yaml`'s `spec.chart.version`
+After the chart is published, bump `helm/keycloak/compositiondefinition.yaml`'s `spec.chart.version`
 to `X.Y.Z` on `main` — it is this component's own registration and must point at a
-version that exists. Keep `chart/Chart.yaml`'s `version` in step (the release job checks
+version that exists. Keep `helm/keycloak/Chart.yaml`'s `version` in step (the release job checks
 the tag against it).
 
 ## PR-time checks

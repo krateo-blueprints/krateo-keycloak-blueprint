@@ -50,11 +50,11 @@ Skip this only if you run `db.provider: external` against your own Postgres.
 
 ## Register the CompositionDefinition (the Krateo path)
 
-Register the blueprint so Krateo can instantiate it. `compositiondefinition.yaml` points
+Register the blueprint so Krateo can instantiate it. `helm/keycloak/compositiondefinition.yaml` points
 `spec.chart.url` at the published OCI chart:
 
 ```console
-$ kubectl apply -f compositiondefinition.yaml
+$ kubectl apply -f compositiondefinition-keycloak.yaml   # the stamped CD attached to the GitHub release (gh release download X.Y.Z -p compositiondefinition-keycloak.yaml)
 ```
 
 core-provider installs a controller for the composition kind derived from the chart —

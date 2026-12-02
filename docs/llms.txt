@@ -15,7 +15,7 @@ examples/minimal-server/README.md: the smallest complete deployment — one Keyc
 # Source (read at the same tag; the docs above are derived from these):
 README.md: the standard component README (What is this / Install / Configure / Examples / Docs / Develop & release)
 QUICKSTART.md: the end-to-end walkthrough — server + config KOG + OpenStack Horizon SSO
-compositiondefinition.yaml: this component's registration (spec.chart.url + spec.chart.version)
+helm/keycloak/compositiondefinition.yaml: this component's registration (spec.chart.url + spec.chart.version)
 samples/keycloak.yaml: a sample composition CR (composition.krateo.io/v1alpha1, kind Keycloak)
 helm/keycloak/Chart.yaml: the chart identity (name keycloak → Kind Keycloak; version → apiVersion group)
 helm/keycloak/values.yaml: every value with its rationale in comments

@@ -132,9 +132,7 @@ jobs:
       - name: Stamp every CompositionDefinition
         run: |
           set -euo pipefail
-          # A CompositionDefinition pins the version of the chart it registers, and it does NOT
-          # live next to Chart.yaml (here it is at the repo root while the chart is under
-          # ./helm/keycloak), so the packaging loop below never saw it. Left by hand it fell behind:
+          # A CompositionDefinition pins the version of the chart it registers. Left by hand it fell behind:
           # main registered 0.2.21 while 0.2.23 was the published release, so the platform kept
           # installing a chart without the fixes that tag had just shipped. core-provider accepts
           # a stale registration silently, so nothing surfaces it until someone instantiates.
@@ -147,9 +145,9 @@ jobs:
           echo "CompositionDefinitions stamped: ${found}"
 
           # PUBLISHING.md rule 3: a blueprint archive carries its own stamped CompositionDefinition
-          # at the chart root, where helm packages it but never renders it. A copy of the stamped
-          # file, so the archive and the release asset agree. CI only: git keeps CHART_VERSION.
-          cp compositiondefinition.yaml helm/keycloak/compositiondefinition.yaml
+          # at the chart root, where helm packages it but never renders it. It is committed there
+          # (./helm/keycloak/compositiondefinition.yaml), so the stamp above is the archive's copy
+          # and the release asset below is the same file. CI only: git keeps CHART_VERSION.
 
       - name: Package every chart once
         run: |
@@ -322,9 +320,8 @@ jobs:
           # first, failed, and the whole packaging step was skipped, so that tag published
           # nothing at all.
           #
-          # Copies go into a staging dir because a root-level CD is already at
-          # ./compositiondefinition.yaml, and `cp` onto itself is an error, not a no-op. The copy
-          # inside ./helm/keycloak is the packaged one, not a separate registration, so it is skipped.
+          # Copies go into a staging dir so each asset gets a unique name:
+          # compositiondefinition-<chart dir>.yaml (a CD at the repo root would be compositiondefinition.yaml).
           stage="$(mktemp -d)"
           assets=()
           while IFS= read -r -d '' cd; do
@@ -332,7 +329,7 @@ jobs:
             if [ "$d" = "." ]; then out="compositiondefinition.yaml"; else out="compositiondefinition-$(basename "$d").yaml"; fi
             cp "$cd" "${stage}/${out}"
             assets+=("${stage}/${out}")
-          done < <(find . -type f -name compositiondefinition.yaml -not -path '*/charts/*' -not -path './.git/*' -not -path './helm/keycloak/compositiondefinition.yaml' -print0)
+          done < <(find . -type f -name compositiondefinition.yaml -not -path '*/charts/*' -not -path './.git/*' -print0)
           if [ ${#assets[@]} -eq 0 ]; then
             echo "no CompositionDefinition to publish"; exit 0
           fi

@@ -11,8 +11,8 @@ timestamp: 2026-08-11T00:00:00Z
 
 `krateo-keycloak-blueprint` is a Krateo blueprint that deploys and manages a
 **Keycloak server** through the **official Keycloak Operator**
-(`k8s.keycloak.org/v2alpha1`). It ships one Helm chart (`chart/`) and the sibling
-`CompositionDefinition` (`compositiondefinition.yaml`) that registers it with Krateo,
+(`k8s.keycloak.org/v2alpha1`). It ships one Helm chart (`helm/keycloak/`) and the sibling
+`CompositionDefinition` (`helm/keycloak/compositiondefinition.yaml`) that registers it with Krateo,
 turning `values.yaml` into a typed `Keycloak` composition CR. Applying that CR renders
 a `Keycloak` operator CR, its Postgres backing store, and a bootstrap-admin Secret —
 one composition, one running identity server.
@@ -40,7 +40,7 @@ prerequisites installed once.
 
 ## Layout
 
-- `chart/` — the blueprint chart:
+- `helm/keycloak/` — the blueprint chart:
   - `templates/keycloak.yaml` — the `Keycloak` operator CR (instances, hostname, DB
     wiring, http/TLS, ingress, proxy headers, bootstrap admin).
   - `templates/cluster-cnpg.yaml` — the CloudNativePG `Cluster` CR, rendered only in
@@ -49,7 +49,7 @@ prerequisites installed once.
     convenience) and the bootstrap-admin Secret.
   - `values.yaml` + `values.schema.json` — every value with rationale, fully typed so
     core-provider can derive the composition CRD.
-- `compositiondefinition.yaml` — this component's own registration, pointing at the
+- `helm/keycloak/compositiondefinition.yaml` — this component's own registration, pointing at the
   published OCI chart.
 - `samples/keycloak.yaml` — a sample composition CR (`composition.krateo.io/v1alpha1`,
   kind `Keycloak`) to apply once the `CompositionDefinition` is registered.

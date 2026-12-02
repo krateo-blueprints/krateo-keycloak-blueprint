@@ -8,8 +8,8 @@ Postgres. This is the **lifecycle** half of the Keycloak work; the **configurati
 
 ## What is this
 
-A single Helm chart (`chart/`) plus the sibling `CompositionDefinition`
-(`compositiondefinition.yaml`) that registers it with Krateo. Applying the resulting
+A single Helm chart (`helm/keycloak/`) plus the sibling `CompositionDefinition`
+(`helm/keycloak/compositiondefinition.yaml`) that registers it with Krateo. Applying the resulting
 `Keycloak` composition CR renders:
 
 - a **`Keycloak` operator CR** — the server the official Keycloak Operator reconciles
@@ -46,7 +46,7 @@ kubectl apply --server-side -f \
 Then register the blueprint and apply a composition CR:
 
 ```bash
-kubectl apply -f compositiondefinition.yaml
+kubectl apply -f compositiondefinition-keycloak.yaml   # the stamped CD attached to the GitHub release (gh release download X.Y.Z -p compositiondefinition-keycloak.yaml)
 kubectl apply -f samples/keycloak.yaml
 kubectl -n keycloak-system wait --for=condition=Ready keycloak/keycloak --timeout=5m
 ```
@@ -60,7 +60,7 @@ For a throwaway/CI run you can install the chart directly instead — see
 
 ## Configure
 
-Everything is `chart/values.yaml`, fully typed by `chart/values.schema.json`. The
+Everything is `helm/keycloak/values.yaml`, fully typed by `helm/keycloak/values.schema.json`. The
 headline knobs:
 
 | key | default | effect |
@@ -102,8 +102,8 @@ session) is walked in [QUICKSTART.md](QUICKSTART.md).
 
 ## Develop & release
 
-The chart lives in `chart/`; register it with `compositiondefinition.yaml`. A release is a
-single plain-semver tag (`X.Y.Z`, **no** `v` prefix) matching `chart/Chart.yaml`'s
+The chart lives in `helm/keycloak/`; register it with `helm/keycloak/compositiondefinition.yaml`. A release is a
+single plain-semver tag (`X.Y.Z`, **no** `v` prefix) matching `helm/keycloak/Chart.yaml`'s
 `version`:
 
 ```bash
@@ -112,7 +112,7 @@ git tag X.Y.Z && git push origin X.Y.Z
 
 `.github/workflows/release-tag.yaml` lints, verifies the tag matches `Chart.yaml`,
 packages, and pushes to `oci://ghcr.io/krateo-blueprints/charts/keycloak` — exactly what
-`compositiondefinition.yaml`'s `spec.chart.url` points at. After publishing, bump the
+`helm/keycloak/compositiondefinition.yaml`'s `spec.chart.url` points at. After publishing, bump the
 `CompositionDefinition`'s `spec.chart.version`. `.github/workflows/lint.yaml` runs the
 shared `lint-docs` (Krateo Documentation Standard) check on every PR. Full runbook in
 [docs/release.md](docs/release.md).
