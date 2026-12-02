@@ -1,7 +1,7 @@
 ---
 type: Runbook
 title: keycloak-blueprint — release
-description: How a release ships — a plain-semver tag matching Chart.yaml drives the chart to the GHCR OCI registry via release-chart.yaml, and the CompositionDefinition is bumped to the published version.
+description: How a release ships — a plain-semver tag on a main commit that passed lint publishes both charts to GHCR and the Marketplace index (blueprints and operators channels) through the shared release-oci workflow.
 resource: oci://ghcr.io/krateo-blueprints/charts/keycloak
 tags: [release, oci, ghcr, helm]
 timestamp: 2026-08-11T00:00:00Z
@@ -9,41 +9,46 @@ timestamp: 2026-08-11T00:00:00Z
 
 # Release
 
-One plain-semver tag (`X.Y.Z`, **no** `v` prefix) releases the chart. The tag must match
-`chart/Chart.yaml`'s `version` — the workflow enforces it.
-
-## What a tag ships
-
-`.github/workflows/release-chart.yaml` triggers on a `X.Y.Z` tag (or manual dispatch)
-and:
-
-1. `helm lint chart` — validates the chart and its `values.schema.json`.
-2. **Verifies the git tag equals `chart/Chart.yaml`'s `version`** — a mismatch fails the
-   release, so the published artifact's version and the tag can never diverge.
-3. `helm package chart` — packages the chart. `helm package` does not render templates,
-   so a chart requiring runtime input (like this one) still publishes.
-4. `helm push` to `oci://ghcr.io/<owner>/charts` — the owner namespace is derived from
-   the repository owner (lowercased), with a retry loop for GHCR first-push flakiness.
-
-The published artifact is `oci://ghcr.io/krateo-blueprints/charts/keycloak`, which is
-exactly what `compositiondefinition.yaml`'s `spec.chart.url` points at.
-
-## Steps
+Tag a commit on `main` whose `lint` run passed with a plain semver (`X.Y.Z`, no `v`). Nothing is bumped by hand:
+`version: CHART_VERSION` in each chart's `Chart.yaml` and `spec.chart.version: CHART_VERSION` in
+`helm/keycloak/compositiondefinition.yaml` are stamped from the tag.
 
 ```console
 $ git tag X.Y.Z && git push origin X.Y.Z
 ```
 
-Then verify the workflow went green and the artifact exists:
+## What a tag ships
+
+[`release.yaml`](../.github/workflows/release.yaml), on a `[0-9]+.[0-9]+.[0-9]+` tag, runs four jobs around the
+org-wide reusable
+[`release-oci`](https://github.com/krateo-platformops/.github/blob/main/.github/workflows/release-oci.yaml)
+(repository standard rule R5):
+
+1. `preflight` refuses the tag unless the tagged commit has a completed, successful run of `lint.yaml`
+   (which runs every gate in `hack/`);
+2. `release-oci` (`index_channel: auto`, restricted to `keycloak` and `keycloak-operator`; `oci_repo`
+   `oci://ghcr.io/krateo-blueprints/charts`) refuses a tag not on `main`, a version that is not plain `X.Y.Z` and a
+   missing `PACKAGES_TOKEN`; stamps and ships the CompositionDefinition inside the keycloak archive; derives each
+   chart's channel (keycloak has a CompositionDefinition: **blueprints**; keycloak-operator has none: **operators**)
+   and gates each archive for it; pushes both charts to GHCR (refusing to replace a published version whose
+   contents differ), checks they are anonymously pullable, and publishes the bytes pulled back from GHCR to the
+   Marketplace index;
+3. `packages-are-our-charts` checks the built packages are exactly `keycloak` and `keycloak-operator` at the tag;
+4. `release-assets` attaches the stamped `compositiondefinition.yaml` to the GitHub release.
+
+The CompositionDefinition lives in `helm/keycloak/`, beside the chart's `Chart.yaml`: `release-oci` looks for it only
+in a chart's own directory or its parent, so a copy at the repository root would be missed and keycloak would be
+published to the operators index.
+
+## Verify
 
 ```console
 $ helm show chart oci://ghcr.io/krateo-blueprints/charts/keycloak --version X.Y.Z | head -3
+$ helm show chart oci://ghcr.io/krateo-blueprints/charts/keycloak-operator --version X.Y.Z | head -3
 ```
 
-After the chart is published, bump `compositiondefinition.yaml`'s `spec.chart.version`
-to `X.Y.Z` on `main` — it is this component's own registration and must point at a
-version that exists. Keep `chart/Chart.yaml`'s `version` in step (the release job checks
-the tag against it).
+Check that each OCI archive's sha256 equals its index entry's digest (blueprints index for keycloak, operators index
+for keycloak-operator).
 
 ## PR-time checks
 

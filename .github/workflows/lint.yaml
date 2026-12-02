@@ -7,7 +7,7 @@ on:
   pull_request:
     paths:
       - "**"
-  # Every commit that reaches main gets a lint run, so release-tag can refuse a tag on a commit
+  # Every commit that reaches main gets a lint run, so release.yaml can refuse a tag on a commit
   # that never passed lint (krateo-blueprints/charts PUBLISHING.md rule 10). A squash merge creates
   # a commit no pull-request run ever saw.
   push:
@@ -35,14 +35,11 @@ jobs:
           # The reuse-values gate reads values.yaml at previous release tags.
           fetch-depth: 0
 
-      # Gating. release-tag attaches the stamped CompositionDefinition to a release that release-notes
+      # Gating. release.yaml attaches the stamped CompositionDefinition to a release that release-notes
       # may create concurrently; the publisher must treat "already exists" as success and still fail on
       # anything else. Runs against a stand-in gh, no network.
-      # The push and its race tests live in krateo-platformops/.github's chart-push action. Checked here: no bare
-      # `helm push` in any workflow, the action pinned by commit, and the retired hack/push-chart.sh gone (with mutants).
-      - name: Charts are pushed through the organisation's chart-push action, pinned by commit
-        run: python3 hack/check-chart-push.py .
-
+      # (The chart push, its race handling and the index publish are the shared release-oci workflow's, and are
+      # tested there.)
       - name: Release asset publisher survives the release-notes race (hack/test-publish-release-assets.sh)
         run: bash hack/test-publish-release-assets.sh
 

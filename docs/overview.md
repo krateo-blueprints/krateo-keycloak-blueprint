@@ -32,7 +32,7 @@ prerequisite install.
 
 ## What the chart renders
 
-One composition (or one `helm install`) renders these manifests (`chart/templates/`):
+One composition (or one `helm install`) renders these manifests (`helm/keycloak/templates/`):
 
 | manifest | kind | apiVersion | role |
 |---|---|---|---|
@@ -74,7 +74,7 @@ Keycloak (composition.krateo.io/v1alpha1)     ← you apply this (samples/keyclo
 ```
 
 The generated composition kind (`Keycloak`) and apiVersion
-(`composition.krateo.io/v1alpha1`) are derived by core-provider from `chart/Chart.yaml`
+(`composition.krateo.io/v1alpha1`) are derived by core-provider from `helm/keycloak/Chart.yaml`
 — the chart `name` (`keycloak`) becomes the Kind, the chart `version` (`0.1.0`) the
 apiVersion group version. See [api](./api.md) for the full CRD surface.
 

@@ -11,8 +11,8 @@ timestamp: 2026-08-11T00:00:00Z
 
 ## The composition CRD this blueprint generates
 
-Registering `compositiondefinition.yaml` makes core-provider generate a CRD and install
-a controller for it. The generated API is derived from `chart/Chart.yaml`:
+Registering `helm/keycloak/compositiondefinition.yaml` makes core-provider generate a CRD and install
+a controller for it. The generated API is derived from `helm/keycloak/Chart.yaml`:
 
 | derived from | value | result |
 |---|---|---|
@@ -35,7 +35,7 @@ spec:
 
 An instance of the generated CRD (`composition.krateo.io/v1alpha1`, kind `Keycloak`) is
 what you apply to stand up a server. Its `spec` is exactly the chart's `values.yaml`,
-typed by `chart/values.schema.json`. A minimal instance (from `samples/keycloak.yaml`):
+typed by `helm/keycloak/values.schema.json`. A minimal instance (from `samples/keycloak.yaml`):
 
 ```yaml
 apiVersion: composition.krateo.io/v1alpha1
@@ -77,7 +77,7 @@ The full `spec` field reference — every key, default, and constraint — is in
 
 ## Downstream resources the composition renders
 
-Applying the composition CR renders these managed resources (`chart/templates/`):
+Applying the composition CR renders these managed resources (`helm/keycloak/templates/`):
 
 ### `Keycloak` — the operator CR
 

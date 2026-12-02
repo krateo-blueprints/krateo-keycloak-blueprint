@@ -1,5 +1,5 @@
 # Sample Krateo Composition that instantiates the Keycloak blueprint.
-# Apply after the CompositionDefinition (compositiondefinition.yaml) is registered.
+# Apply after the CompositionDefinition (helm/keycloak/compositiondefinition.yaml) is registered.
 apiVersion: composition.krateo.io/v1alpha1
 kind: Keycloak
 metadata:

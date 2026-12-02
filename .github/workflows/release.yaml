@@ -1,0 +1,153 @@
+# Publishes this repo's two charts (keycloak, keycloak-operator) on a release tag, through the org-wide
+# reusable release-oci, which does all of it in one call (krateo-blueprints/charts repository standard R5):
+#   - before anything is pushed: the tag must be on main, the chart-referenced image gate, the org's
+#     preflight (PUBLISHING.md rules 12 and 13: a plain X.Y.Z), the index-preflight (PACKAGES_TOKEN
+#     present and free of whitespace, value never printed), and the index's own content gate on every indexed
+#     package (right channel, values.schema.json and the CompositionDefinition inside the archive, sources, icon,
+#     keywords, the CompositionDefinition installing this chart at this version);
+#   - the push to GHCR, which REFUSES to replace a published version whose contents differ and skips one
+#     whose contents are identical, and stamps OCI provenance annotations;
+#   - the anonymous-pull check of what was just published;
+#   - the index: it pulls each chart back from GHCR, so the index stores the registry's exact bytes (rule 1),
+#     and calls the org's one index publisher once per channel.
+#
+# This file supplies the trigger, our OCI path, the channel rule and three things the shared workflow does
+# not do: the commit being released passed lint (rule 10), the packages are exactly our two charts, and the
+# stamped CompositionDefinition is attached to the GitHub release (release-oci is contents: read, so that is
+# a top-level job of the caller).
+#
+# oci_repo is set explicitly: the shared default is krateo-platformops/charts, and this repository has
+# always published to krateo-blueprints/charts. secrets.GITHUB_TOKEN is implicit and caller-scoped;
+# `secrets: inherit` would not work cross-org and is not used.
+#
+# CHANNELS: `index_channel: auto`, restricted by `index_charts` to the two charts of this repository. release-oci
+# derives each chart's channel from what it ships: a chart with a CompositionDefinition is a blueprint
+# (keycloak), a chart with none is an operator (keycloak-operator). The CompositionDefinition of keycloak lives
+# in helm/keycloak/compositiondefinition.yaml, beside its Chart.yaml, because release-oci looks for it only
+# in the chart's own directory or its parent (helm/). At the repository root, as it used to be, `auto` derived
+# keycloak as an operator and, with the guard of krateo-platformops/.github PR #145, refuses it. The
+# rehearsal that proved this (all dry runs, nothing published) is recorded on PR #34: run 46841545453
+# (CD at the root, the wrong derivation, keycloak=operators/no-cd), run 46842562872 and 46845536023 (guard
+# refusal, CD still at the root), run 46843244943 (CD moved, keycloak=blueprints/cd,
+# keycloak-operator=operators/no-cd).
+#
+# There is no workflow_dispatch: a release is a tag push. A dispatch would need an explicit version input (a dispatch's
+# ref is a branch) and would be a rehearsal by default.
+name: release
+
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  # PUBLISHING.md rule 10. release-oci `needs:` this job, so a refusal here stops the release before GHCR
+  # holds anything. A quiet check list reads as success, so the never-triggered case is made loud. This
+  # asserts only what it can see: that THIS commit has a concluded, successful run of lint.yaml (which runs
+  # on every push to main and every pull request). A squash merge's history does not record what ran on the
+  # branch, so no claim is made about that.
+  preflight:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # list this repo's lint runs
+    steps:
+      - name: The commit being released must have passed lint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          runs="repos/${REPO}/actions/workflows/lint.yaml/runs?head_sha=${SHA}&per_page=100"
+          done_n=$(gh api "$runs" --jq '[.workflow_runs[] | select(.status == "completed")] | length')
+          ok_n=$(gh api "$runs" --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          echo "lint runs on ${SHA}: ${done_n} completed, ${ok_n} successful"
+          if [ "$done_n" -eq 0 ]; then
+            echo "::error::No completed lint run exists for ${SHA}. This is the never-triggered case, not a pending one. Dispatch lint.yaml on this commit, confirm it passes, then re-tag."
+            exit 1
+          fi
+          if [ "$ok_n" -eq 0 ]; then
+            echo "::error::lint ran on ${SHA} but never succeeded. Refusing to publish."
+            exit 1
+          fi
+
+  release-oci:
+    needs: preflight
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@36959c09771caaa981bb4b51816ccc15fec844d1 # 3.6.0
+    permissions:
+      contents: read
+      packages: write
+    with:
+      oci_repo: oci://ghcr.io/krateo-blueprints/charts
+      index_channel: auto
+      index_charts: "keycloak keycloak-operator"
+    secrets:
+      charts_publish_token: ${{ secrets.PACKAGES_TOKEN }}
+
+  # release-oci discovers what to publish from the repository layout and checks the index against the set it
+  # discovered, so a chart that discovery missed (or an extra one) would be missing from, or added to, both
+  # and nothing would fail. This names the set: the packages it built (the release-oci-charts artifact) must
+  # be exactly keycloak and keycloak-operator at the release version. It runs after the push, so it reports a
+  # wrong set rather than preventing it. The previous release workflow refused any other chart before pushing;
+  # release-oci refuses a chart the index would not accept, and this closes the rest.
+  packages-are-our-charts:
+    needs: [preflight, release-oci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: azure/setup-helm@v5
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-oci-charts
+          path: built
+      - name: The packages are exactly keycloak and keycloak-operator at this version
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          want="keycloak-${VERSION}.tgz keycloak-operator-${VERSION}.tgz"
+          got="$(find built -maxdepth 1 -type f -name '*.tgz' -exec basename {} \; | sort | tr '\n' ' ' | sed 's/ $//')"
+          if [ "$got" != "$want" ]; then
+            echo "::error::release-oci built '${got}', expected exactly '${want}'"
+            exit 1
+          fi
+          for pkg in ${want}; do
+            meta="$(helm show chart "built/${pkg}")"
+            n="$(sed -n 's/^name: //p' <<< "$meta")"; v="$(sed -n 's/^version: //p' <<< "$meta")"
+            if [ "${pkg}" != "${n}-${VERSION}.tgz" ] || [ "$v" != "$VERSION" ]; then
+              echo "::error::${pkg} declares name '${n}' version '${v}'"
+              exit 1
+            fi
+            echo "${n} ${VERSION} ok"
+          done
+
+  # The stamped CompositionDefinition is applied by hand and is not inside the packaged chart's install
+  # path, so a copy that only exists in the runner helps nobody: it goes on the GitHub release. Runs AFTER
+  # the charts are published (the chart is the primary artifact and an asset problem must never block it).
+  # The same file release-oci stamps and ships inside the keycloak archive, stamped here the same way
+  # (CHART_VERSION to the tag). The asset keeps the name compositiondefinition.yaml that every earlier release
+  # of this repository, and the other Keycloak repositories, use. The create is race-safe against
+  # release-notes, which creates the same release on the same tag push (hack/publish-release-assets.sh,
+  # tested by lint).
+  release-assets:
+    needs: [preflight, release-oci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release if release-notes has not, and attach the asset
+    steps:
+      - uses: actions/checkout@v7
+      - name: Attach the stamped CompositionDefinition to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          sed "s/CHART_VERSION/${VERSION}/g" helm/keycloak/compositiondefinition.yaml > "${stage}/compositiondefinition.yaml"
+          if grep -q CHART_VERSION "${stage}/compositiondefinition.yaml"; then
+            echo "::error::CHART_VERSION survived the stamp"; exit 1
+          fi
+          bash hack/publish-release-assets.sh "${VERSION}" "${stage}/compositiondefinition.yaml"
