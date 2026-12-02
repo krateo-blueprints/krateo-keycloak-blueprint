@@ -5,11 +5,12 @@ permissions:
   contents: read
 jobs:
   rehearse:
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@cb63ae82eed5403cab4a8d19025f196271fa9c62 # main after #142 (untagged), rehearsal only
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@cb63ae82eed5403cab4a8d19025f196271fa9c62 # main 2026-12-02
     permissions:
       contents: read
       packages: write
     with:
+      chart_version: "0.4.3" # REHEARSAL ONLY: remove when this becomes release.yaml (a real release takes the version from the tag; a hardcoded one would stamp every release 0.4.3)
       dry_run: "true"
       index_channel: auto
       index_charts: "keycloak keycloak-operator"
