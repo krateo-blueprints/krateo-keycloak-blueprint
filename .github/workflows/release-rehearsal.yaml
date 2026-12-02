@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   rehearse:
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@faae4330c421ee5d8e42fef1bad17b19ab8caccf # floating: 2026-12-02 .github PR #145 head (guard), rehearsal only
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@a82ff5ab474cf96dedb914c86cfcd66972318277 # floating: 2026-12-02 .github PR #145 head (guard + wording fix), rehearsal only
     permissions:
       contents: read
       packages: write
