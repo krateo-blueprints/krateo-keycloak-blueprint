@@ -1,0 +1,30 @@
+name: release-rehearsal
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@cb63ae82eed5403cab4a8d19025f196271fa9c62 # main after #142 (untagged), rehearsal only
+    permissions:
+      contents: read
+      packages: write
+    with:
+      dry_run: "true"
+      index_channel: auto
+      index_charts: "keycloak keycloak-operator"
+      oci_repo: "oci://ghcr.io/krateo-blueprints/charts"
+    secrets:
+      charts_publish_token: ${{ secrets.PACKAGES_TOKEN }}
+  assert:
+    needs: rehearse
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record the derivation output
+        env:
+          DERIVATION: ${{ needs.rehearse.outputs.derivation }}
+          RESULT: ${{ needs.rehearse.result }}
+        run: |
+          echo "rehearse result: ${RESULT}"
+          echo "derivation: ${DERIVATION}"
