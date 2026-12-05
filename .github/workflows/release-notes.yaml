@@ -20,6 +20,15 @@ on:
       tag:
         description: "Tag to describe. Default: the ref that triggered this run."
         required: false
+      announce:
+        description: "auto: announce only if this run creates the release. true: repair a fresh, never-announced release AND announce it. false: never announce."
+        required: false
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+        default: auto
 
 jobs:
   release-notes:
@@ -38,3 +47,6 @@ jobs:
       SLACK_RELEASE_WEBHOOK: ${{ secrets.SLACK_RELEASE_WEBHOOK }}
     with:
       tag: ${{ github.event.inputs.tag || '' }}
+      # Manual re-runs need to pass announce=true to repair a fresh release whose first notes generation failed and still announce it.
+      # The `|| 'auto'` is load-bearing: on the tag-push trigger the input is empty, and the reusable rejects empty.
+      announce: ${{ github.event.inputs.announce || 'auto' }}
