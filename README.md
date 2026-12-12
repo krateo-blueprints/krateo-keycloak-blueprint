@@ -13,7 +13,10 @@ A single Helm chart (`helm/keycloak/`) plus the sibling `CompositionDefinition`
 `Keycloak` composition CR renders:
 
 - a **`Keycloak` operator CR** — the server the official Keycloak Operator reconciles
-  (instances, hostname, DB wiring, http/TLS, ingress, proxy headers, bootstrap admin);
+  (instances, hostname, DB wiring, http/TLS, ingress, proxy headers, bootstrap admin), running by default
+  the [Krateo Keycloak image](https://github.com/krateo-blueprints/krateo-keycloak-theme) (official Keycloak plus the
+  `krateo` login/email theme, pinned by digest, started `--optimized`; under `keycloak.http.relativePath` the
+  chart starts it unoptimized, which is slower: see `docs/configuration.md`);
 - the **database**, per `db.provider`:
   - `cloudnativepg` (default) — a CloudNativePG `Cluster`; CNPG provisions the Postgres,
     the `keycloak` database + owner role, and the `<cluster>-app` credentials Secret +

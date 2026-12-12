@@ -92,6 +92,14 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-relative-path.py
 
+      # The default image is the Krateo image pinned by digest, started optimized at the root path and
+      # unoptimized under a relativePath (the operator ignores build-time options of an optimized start).
+      - name: Gate the default image and spec.startOptimized (hack/check-image.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-image.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail

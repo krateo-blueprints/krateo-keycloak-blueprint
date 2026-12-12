@@ -11,8 +11,22 @@ keycloak:
   # which OIDC clients reject. Federation is hostname-sensitive: keep it stable.
   # The operator derives the Ingress host from this URL.
   hostname: "https://keycloak.example.com"
-  # Image override (defaults to the operator's pinned Keycloak image when empty).
-  image: ""
+  # The Krateo Keycloak image: the official Keycloak plus the `krateo` login/email theme, pre-built
+  # (`kc.sh build`) with db=postgres, health-enabled=true and metrics-enabled=true for the ROOT path
+  # (https://github.com/krateo-blueprints/krateo-keycloak-theme, docs/image.md). Pinned by digest.
+  # An override must be built with the same build options, or set keycloak.startOptimized: false;
+  # an empty value uses the operator's own Keycloak image (a full, unoptimized start).
+  image: ghcr.io/krateo-blueprints/krateo-keycloak:26.6.3-0.1.0@sha256:9fd9eb78e2433757397a202d98e7ca4340f2a6b9e5f75144a33b964763ba6845
+  # spec.startOptimized. Unset (the default; keep the key absent, a null fails the schema) decides it: true for the Krateo image at the root path,
+  # false when http.relativePath is set (http-relative-path is a build-time option the image is not
+  # built with, so the server re-augments at every start; startup is slower), unset otherwise (the
+  # operator assumes a custom image is already augmented). true/false forces it; true together with
+  # http.relativePath is refused.
+  # startOptimized: false
+  # spec.startupProbe, e.g. {failureThreshold: 900, periodSeconds: 1}. Empty = the operator's default
+  # (periodSeconds 1, failureThreshold 600, i.e. up to 10 minutes). Raise it on slow nodes when
+  # startOptimized is false.
+  startupProbe: {}
 
   http:
     # For production, terminate TLS at Keycloak with a cert Secret. For an

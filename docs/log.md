@@ -11,6 +11,18 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-12 — default image is the Krateo Keycloak image; spec.startOptimized rendered
+
+`keycloak.image` now defaults to `ghcr.io/krateo-blueprints/krateo-keycloak:26.6.3-0.1.0` pinned by digest: the official
+Keycloak plus the `krateo` login/email theme, pre-built (`db=postgres`, `health-enabled`, `metrics-enabled`) for the root
+path. The operator starts a custom image with `--optimized` and ignores build-time options in the custom resource, so the
+chart renders `spec.startOptimized` explicitly: `true` for this image at the root path, `false` when
+`keycloak.http.relativePath` is set (`http-relative-path` is a build-time option; the server re-augments at every start,
+slower; the chart repeats the image's baked `metrics-enabled=true` in `additionalOptions`, which a re-augmentation would otherwise drop), unset for another override. New values `keycloak.startOptimized` (explicit; `true` with a `relativePath` is refused)
+and `keycloak.startupProbe` (`spec.startupProbe`). Gated by `hack/check-image.py` (lint) and the kind end-to-end
+`hack/e2e/image.sh` (`e2e.yaml`). Behaviour change: installs that left `keycloak.image` empty now get the Krateo image;
+set `keycloak.image: ""` to keep the operator's own.
+
 ## 2026-12-01 — retracted-versions.yaml: keycloak 0.1.4 to 0.2.4 must not be pinned
 
 **retracted-versions.yaml** at the repo root lists published chart versions that must not be pinned. A tag cannot be
