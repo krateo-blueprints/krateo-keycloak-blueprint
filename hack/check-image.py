@@ -9,8 +9,9 @@ Keycloak CR. The Krateo image is built for the root path, so:
   4. startOptimized=false at the root   -> false (explicit wins)
   5. override image, root path          -> image passes through, startOptimized unset (operator default)
   6. override image + relativePath      -> startOptimized false
-  7. an unoptimized start of the Krateo image repeats metrics-enabled=true (baked into the image, lost on re-augmentation),
-     once, unless the user set it; not added at the root or for another image
+  7. the Krateo image always repeats metrics-enabled=true in additionalOptions (optimized or not: the operator creates the
+     ServiceMonitor from the CR's options, and an unoptimized start loses the baked option), once, unless the user set it
+     (kept unchanged); not added for another image
   8. startupProbe set                   -> rendered into spec.startupProbe; unset by default
   9. self-test: a default render with startOptimized stripped is detected by the case-1 check
 """
@@ -88,10 +89,33 @@ if rc != 0 or metrics(spec) != [{"name": "metrics-enabled", "value": "false"}]:
 rc, spec, err = render(*REL, "--set", "keycloak.startOptimized=false")
 if rc != 0 or len(metrics(spec)) != 1:
     errors.append(f"explicit startOptimized=false must repeat metrics-enabled once (rc={rc})")
-for desc, a in (("root", []), ("override image", ["--set", f"keycloak.image={OVR}", *REL])):
+rc, spec, err = render()
+if rc != 0 or spec.get("startOptimized") is not True or metrics(spec) != [{"name": "metrics-enabled", "value": "true"}]:
+    errors.append(f"optimized Krateo image at the root must repeat metrics-enabled=true once (rc={rc}): {spec and metrics(spec)}")
+rc, spec, err = render("--set", "keycloak.additionalOptions[0].name=metrics-enabled", "--set-string", "keycloak.additionalOptions[0].value=false")
+if rc != 0 or metrics(spec) != [{"name": "metrics-enabled", "value": "false"}]:
+    errors.append(f"optimized: a user's metrics-enabled must not be overridden or duplicated (rc={rc}): {spec and metrics(spec)}")
+rc, spec, err = render("--set", "keycloak.startOptimized=true")
+if rc != 0 or len(metrics(spec)) != 1:
+    errors.append(f"explicit startOptimized=true must repeat metrics-enabled once (rc={rc})")
+for desc, a in (("override image, root", ["--set", f"keycloak.image={OVR}"]), ("override image", ["--set", f"keycloak.image={OVR}", *REL])):
     rc, spec, err = render(*a)
     if rc != 0 or metrics(spec):
         errors.append(f"{desc}: metrics-enabled must not be added (rc={rc}): {spec and metrics(spec)}")
+# Negative control: the pre-fix template (metrics-enabled only on an unoptimized start) must FAIL the optimized check.
+_orig = Path("helm/keycloak/templates/keycloak.yaml")
+_fixed = _orig.read_text()
+_mut = _fixed.replace("{{- if $krateoImg }}\n  {{- $hasMetrics", '{{- if and $krateoImg (eq $eff "false") }}\n  {{- $hasMetrics')
+if _mut == _fixed:
+    errors.append("self-test: the mutant did not change the template (anchor drifted)")
+else:
+    try:
+        _orig.write_text(_mut)
+        rc, spec, err = render()
+        if rc != 0 or metrics(spec) == [{"name": "metrics-enabled", "value": "true"}]:
+            errors.append("self-test: the pre-fix template (unoptimized only) was NOT detected by the optimized check")
+    finally:
+        _orig.write_text(_fixed)
 
 rc, spec, err = render("--set", "keycloak.startupProbe.failureThreshold=900", "--set", "keycloak.startupProbe.periodSeconds=2")
 if rc != 0 or spec.get("startupProbe") != {"failureThreshold": 900, "periodSeconds": 2}:
@@ -102,4 +126,4 @@ for e in errors:
 if errors:
     sys.exit(1)
 print("Checked the image: default is the pinned Krateo image (tag@digest) started optimized; relativePath starts unoptimized; "
-      "explicit true + relativePath refused; override image passes through; startupProbe rendered; self-test detects a missing startOptimized.")
+      "metrics-enabled=true repeated for the Krateo image (optimized or not; the pre-fix template is detected); explicit true + relativePath refused; override image passes through; startupProbe rendered; self-test detects a missing startOptimized.")

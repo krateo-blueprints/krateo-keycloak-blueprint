@@ -133,6 +133,30 @@ PY
   image_id=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.containerStatuses[0].imageID')
   case "$image_id" in *"$DIGEST") pass "[$ns] the pod runs the pinned digest ($DIGEST)";; *) fail "[$ns] pod imageID $image_id does not end in $DIGEST";; esac
 
+  # --- the CR repeats the baked build option, so the operator has no complaint and creates a ServiceMonitor where it can
+  local conds mo klog
+  kc -n "$NS" get keycloak keycloak -o json > "$WK/cr-$ns.json"
+  mo=$(jq -c '[.spec.additionalOptions[]?|select(.name=="metrics-enabled")|.value]' "$WK/cr-$ns.json")
+  [ "$mo" = '["true"]' ] && pass "[$ns] spec.additionalOptions carries metrics-enabled=true exactly once" || fail "[$ns] metrics-enabled in spec.additionalOptions is $mo, want [\"true\"]"
+  # positive control: the conditions were read (a non-empty list holding Ready=True), so an empty answer below means "absent"
+  conds=$(jq -r '[.status.conditions[]?]|length' "$WK/cr-$ns.json")
+  jq -e '[.status.conditions[]?|select(.type=="Ready" and .status=="True")]|length==1' "$WK/cr-$ns.json" >/dev/null \
+    && pass "[$ns] control: the Keycloak CR conditions were read ($conds conditions, Ready=True)" || fail "[$ns] control: no Ready=True condition in the Keycloak CR ($conds conditions)"
+  echo "[$ns] CR conditions: $(jq -c '[.status.conditions[]?|{type,status,message}]' "$WK/cr-$ns.json" | cut -c1-600)"
+  if jq -e '[.status.conditions[]?|select(.type=="HasErrors" and ((.message // "")|test("metrics-enabled")))]|length==0' "$WK/cr-$ns.json" >/dev/null; then
+    pass "[$ns] no HasErrors condition mentions metrics-enabled"
+  else fail "[$ns] a HasErrors condition mentions metrics-enabled: $(jq -c '[.status.conditions[]|select(.type=="HasErrors")|.message]' "$WK/cr-$ns.json")"; fi
+  # the server log: read in full, with a positive control that it is the real log (it holds the startup line)
+  klog="$WK/klog-$ns.txt"
+  kc -n "$NS" logs keycloak-0 > "$klog" 2>&1
+  if [ -s "$klog" ] && grep -qE 'Keycloak [0-9.]+ .* started in' "$klog"; then
+    pass "[$ns] control: the keycloak pod log was read ($(wc -l < "$klog") lines, holds the started line)"
+    if grep -q 'build time options have values that differ from what is persisted' "$klog"; then
+      fail "[$ns] the keycloak pod log reports build-time options that differ from the persisted ones: $(grep -m1 'build time options have values that differ' "$klog" | cut -c1-300)"
+    else pass "[$ns] the keycloak pod log has no build-time-options-differ line"; fi
+  else fail "[$ns] control: the keycloak pod log is empty or lacks the started line, the absence check proves nothing"; fi
+  cp "$klog" "$OUT/keycloak-$ns.log"
+
   # --- assertions over HTTP (port-forward; the admin credentials stay in files of mode 600)
   local port=$((18080 + RANDOM % 500)); local u="http://127.0.0.1:$port"
   local mport=$((port + 1000))
@@ -153,7 +177,7 @@ PY
     case "$code" in 3??) loc=$(awk 'tolower($1)=="location:"{sub(/\r$/,"");print $2}' "$WK/h-$ns"); url=${loc/#$PUBLIC/$u};; *) break;; esac
   done
   grep -q 'name="username"\|id="username"' "$WK/login-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master login page served with the username field (200)" || fail "[$ns] login page -> $code (last location: ${loc:-none})"
-  # metrics-enabled is baked into the image: the optimized arm has it from the build, the unoptimized arm because the chart repeats it
+  # metrics-enabled is baked into the image and the chart repeats it in the CR on both starts
   code=$(curl -s -o "$WK/metrics-$ns.txt" -w '%{http_code}' "http://127.0.0.1:$mport$base/metrics")
   [ "$code" = 200 ] && pass "[$ns] management GET $base/metrics -> 200" || fail "[$ns] metrics -> $code"
   code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$mport$base/health/ready")

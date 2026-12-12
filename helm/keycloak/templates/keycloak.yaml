@@ -95,9 +95,13 @@ spec:
   {{- with $eff }}
   startOptimized: {{ . }}
   {{- end }}
-  {{- /* An unoptimized start re-augments from this CR alone, so the build options baked into the Krateo image
-         (metrics-enabled; db and health-enabled come from the operator) are dropped unless the CR repeats them. */ -}}
-  {{- if and $krateoImg (eq $eff "false") }}
+  {{- /* metrics-enabled=true is a build option baked into the Krateo image. The operator decides whether to create
+         a ServiceMonitor from this CR's options, not from the image, so the CR always repeats it (without it the CR
+         carries HasErrors "A ServiceMonitor will not be created because `metrics-enabled` is not true"). An
+         unoptimized start also needs it: it re-augments from this CR alone and would drop the baked option. An
+         optimized start accepts it: Keycloak only rejects build-time options whose value differs from the persisted
+         one, and this equals it. A user's own metrics-enabled entry is left unchanged. */ -}}
+  {{- if $krateoImg }}
   {{- $hasMetrics := false }}
   {{- range $opts }}{{- if eq (toString .name) "metrics-enabled" }}{{- $hasMetrics = true }}{{- end }}{{- end }}
   {{- if not $hasMetrics }}
