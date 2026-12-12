@@ -89,6 +89,11 @@ arm() {
   waitfor 180 kc -n "$NS" wait --for=condition=Ready keycloak/keycloak --timeout=5s \
     && pass "[$ns] Keycloak CR Ready" || { fail "[$ns] Keycloak CR not Ready"; kc -n "$NS" get pods,keycloak; return 1; }
   t1=$(date -u +%s)
+  # container start to Ready, from the pod's own timestamps (the image pull is not included)
+  start=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.containerStatuses[0].state.running.startedAt')
+  ready=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.conditions[]|select(.type=="Ready")|.lastTransitionTime')
+  echo "DURATION [$ns] (first pod) containerStarted=$start ready=$ready seconds=$(( $(date -u -d "$ready" +%s) - $(date -u -d "$start" +%s) )) (chart install to Keycloak CR Ready: $((t1-t0))s)"
+  kc -n "$NS" logs keycloak-0 2>/dev/null | grep -E 'Keycloak [0-9.]+ .* started in|Updating the configuration and installing your custom providers|Server configuration updated and persisted' | sed 's/^/[log] /' | head -5
   # Observed: the operator may roll the StatefulSet once shortly after the first Ready. Let it settle (and say so) so the
   # assertions read the final pod; when it happened, print what the two StatefulSet revisions differ in.
   local uid0 uid1
@@ -127,11 +132,6 @@ PY
   fi
   image_id=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.containerStatuses[0].imageID')
   case "$image_id" in *"$DIGEST") pass "[$ns] the pod runs the pinned digest ($DIGEST)";; *) fail "[$ns] pod imageID $image_id does not end in $DIGEST";; esac
-  # container start to Ready, from the pod's own timestamps (the image pull is not included)
-  start=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.containerStatuses[0].state.running.startedAt')
-  ready=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.conditions[]|select(.type=="Ready")|.lastTransitionTime')
-  echo "DURATION [$ns] containerStarted=$start ready=$ready seconds=$(( $(date -u -d "$ready" +%s) - $(date -u -d "$start" +%s) )) (chart install to Keycloak CR Ready: $((t1-t0))s)"
-  kc -n "$NS" logs keycloak-0 2>/dev/null | grep -E 'Keycloak [0-9.]+ .* started in|Updating the configuration and installing your custom providers|Server configuration updated and persisted' | sed 's/^/[log] /' | head -5
 
   # --- assertions over HTTP (port-forward; the admin credentials stay in files of mode 600)
   local port=$((18080 + RANDOM % 500)); local u="http://127.0.0.1:$port"
@@ -146,7 +146,7 @@ PY
   code=$(curl -s -o "$WK/console-$ns.html" -w '%{http_code}' "$u$base/admin/master/console/")
   grep -qi 'keycloak' "$WK/console-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master admin console served (200)" || fail "[$ns] admin console -> $code"
   # the authorization endpoint redirects to the login form: follow by hand, mapping the public host to the port-forward
-  local url="$u$base/realms/master/protocol/openid-connect/auth?client_id=security-admin-console&response_type=code&scope=openid&redirect_uri=$PUBLIC$base/admin/master/console/" loc hop
+  local url="$u$base/realms/master/protocol/openid-connect/auth?client_id=security-admin-console&response_type=code&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&redirect_uri=$PUBLIC$base/admin/master/console/" loc hop
   : > "$WK/jar-$ns"
   for hop in 1 2 3 4 5; do
     code=$(curl -s -c "$WK/jar-$ns" -b "$WK/jar-$ns" -o "$WK/login-$ns.html" -D "$WK/h-$ns" -w '%{http_code}' "$url")
