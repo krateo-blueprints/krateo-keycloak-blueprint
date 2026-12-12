@@ -11,6 +11,12 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-12 — default image: Krateo Keycloak 26.6.3-0.1.2
+
+`keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.6.3-0.1.2`, pinned by digest
+(`sha256:7be78c9e0a204f112e0411b0fa3b72dacc027dff2c0e13c938d7b7684f9e4f6d`). Theme 0.1.2: the installation-name chip
+ignores a display name that only re-capitalises the realm's name. Build options unchanged.
+
 ## 2026-12-12 — default image: Krateo Keycloak 26.6.3-0.1.1
 
 `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.6.3-0.1.1`, pinned by digest
