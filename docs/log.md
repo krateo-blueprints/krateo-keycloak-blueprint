@@ -11,6 +11,14 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-12 — default image: Krateo Keycloak 26.6.3-0.1.1
+
+`keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.6.3-0.1.1`, pinned by digest
+(`sha256:31ae1c246fc1f2c63d0debb2486dc99bf05d0c2031d5c0babccf2b92346a74f1`). Theme 0.1.1 adds stable automation
+hooks (the message banner carries `data-krateo="alert"` and `data-krateo-alert-type`, documented in the theme's
+`docs/automation.md`); the image's build options are unchanged, so `startOptimized` and every other value behave
+as in 0.5.0.
+
 ## 2026-12-12 — default image is the Krateo Keycloak image; spec.startOptimized rendered
 
 `keycloak.image` now defaults to `ghcr.io/krateo-blueprints/krateo-keycloak:26.6.3-0.1.0` pinned by digest: the official
