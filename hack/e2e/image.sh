@@ -103,15 +103,16 @@ arm() {
   fi
   image_id=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.containerStatuses[0].imageID')
   case "$image_id" in *"$DIGEST") pass "[$ns] the pod runs the pinned digest ($DIGEST)";; *) fail "[$ns] pod imageID $image_id does not end in $DIGEST";; esac
-  # pod start to Ready, from the pod's own timestamps (includes the image pull on the first arm; the node caches it for the second)
-  start=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.startTime')
+  # container start to Ready, from the pod's own timestamps (the image pull is not included)
+  start=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.containerStatuses[0].state.running.startedAt')
   ready=$(kc -n "$NS" get pod keycloak-0 -o json | jq -r '.status.conditions[]|select(.type=="Ready")|.lastTransitionTime')
-  echo "DURATION [$ns] pod startTime=$start ready=$ready seconds=$(( $(date -u -d "$ready" +%s) - $(date -u -d "$start" +%s) )) (chart install to Keycloak CR Ready: $((t1-t0))s)"
+  echo "DURATION [$ns] containerStarted=$start ready=$ready seconds=$(( $(date -u -d "$ready" +%s) - $(date -u -d "$start" +%s) )) (chart install to Keycloak CR Ready: $((t1-t0))s)"
   kc -n "$NS" logs keycloak-0 2>/dev/null | grep -E 'Keycloak [0-9.]+ .* started in|Updating the configuration and installing your custom providers|Server configuration updated and persisted' | sed 's/^/[log] /' | head -5
 
   # --- assertions over HTTP (port-forward; the admin credentials stay in files of mode 600)
   local port=$((18080 + RANDOM % 500)); local u="http://127.0.0.1:$port"
-  kc -n "$NS" port-forward svc/keycloak-service "$port":8080 > "$WK/pf-$ns.log" 2>&1 & PF_PID=$!
+  local mport=$((port + 1000))
+  kc -n "$NS" port-forward pod/keycloak-0 "$port":8080 "$mport":9000 > "$WK/pf-$ns.log" 2>&1 & PF_PID=$!
   waitfor 12 curl -s -o /dev/null "$u$base/realms/master" || { fail "[$ns] port-forward did not come up"; cat "$WK/pf-$ns.log"; return 1; }
   local code
   code=$(curl -s -o "$WK/disc-$ns.json" -w '%{http_code}' "$u$base/realms/master/.well-known/openid-configuration")
@@ -120,10 +121,16 @@ arm() {
   [ "$iss" = "$PUBLIC$base/realms/master" ] && pass "[$ns] issuer is $iss" || fail "[$ns] issuer is '$iss', want $PUBLIC$base/realms/master"
   code=$(curl -s -o "$WK/console-$ns.html" -w '%{http_code}' "$u$base/admin/master/console/")
   grep -qi 'keycloak' "$WK/console-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master admin console served (200)" || fail "[$ns] admin console -> $code"
-  code=$(curl -s -o "$WK/login-$ns.html" -w '%{http_code}' -G "$u$base/realms/master/protocol/openid-connect/auth" \
+  # the authorization endpoint redirects to the login form: follow it with the session cookie
+  code=$(curl -s -L -c "$WK/jar-$ns" -b "$WK/jar-$ns" -o "$WK/login-$ns.html" -w '%{http_code}' -G "$u$base/realms/master/protocol/openid-connect/auth" \
     --data-urlencode client_id=security-admin-console --data-urlencode response_type=code --data-urlencode scope=openid \
     --data-urlencode "redirect_uri=$PUBLIC$base/admin/master/console/")
   grep -q 'name="username"\|id="username"' "$WK/login-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master login page served with the username field (200)" || fail "[$ns] login page -> $code"
+  # metrics-enabled is baked into the image: the optimized arm has it from the build, the unoptimized arm because the chart repeats it
+  code=$(curl -s -o "$WK/metrics-$ns.txt" -w '%{http_code}' "http://127.0.0.1:$mport$base/metrics")
+  [ "$code" = 200 ] && pass "[$ns] management GET $base/metrics -> 200" || fail "[$ns] metrics -> $code"
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$mport$base/health/ready")
+  [ "$code" = 200 ] && pass "[$ns] management GET $base/health/ready -> 200" || fail "[$ns] health/ready -> $code"
   if [ -n "$rp" ]; then
     code=$(curl -s -o /dev/null -w '%{http_code}' "$u/realms/master/.well-known/openid-configuration")
     [ "$code" = 404 ] && pass "[$ns] the root path is not served (404)" || fail "[$ns] root path answers $code, want 404"
@@ -146,7 +153,8 @@ arm() {
   kill "$PF_PID" 2>/dev/null; PF_PID=
   # Tear the arm down so the next one starts from nothing (CNPG removes its pods and PVC with the Cluster).
   hm uninstall keycloak -n "$NS" --wait --timeout 5m >/dev/null 2>&1
-  waitfor 60 sh -c "! kubectl --kubeconfig $KCFG -n $NS get pods,pvc -o name | grep -q ." || fail "[$ns] arm not torn down"
+  waitfor 60 sh -c "! kubectl --kubeconfig $KCFG -n $NS get keycloak,statefulset,cluster.postgresql.cnpg.io,pvc,pod -o name | grep -v keycloak-operator | grep -q ." \
+    && pass "[$ns] arm torn down" || { fail "[$ns] arm not torn down"; kc -n "$NS" get keycloak,statefulset,cluster.postgresql.cnpg.io,pvc,pod; }
 }
 
 arm root "" true

@@ -84,12 +84,25 @@ spec:
   {{- if and (kindIs "bool" $so) $so $rp }}
   {{- fail (printf "keycloak.startOptimized=true cannot be combined with keycloak.http.relativePath %q: http-relative-path is a build-time option and an optimized start ignores it. Leave startOptimized unset (the chart then starts unoptimized under a relativePath) or set it to false" $rp) }}
   {{- end }}
+  {{- $eff := "" }}
   {{- if kindIs "bool" $so }}
-  startOptimized: {{ $so }}
+  {{- $eff = toString $so }}
   {{- else if $rp }}
-  startOptimized: false
+  {{- $eff = "false" }}
   {{- else if $krateoImg }}
-  startOptimized: true
+  {{- $eff = "true" }}
+  {{- end }}
+  {{- with $eff }}
+  startOptimized: {{ . }}
+  {{- end }}
+  {{- /* An unoptimized start re-augments from this CR alone, so the build options baked into the Krateo image
+         (metrics-enabled; db and health-enabled come from the operator) are dropped unless the CR repeats them. */ -}}
+  {{- if and $krateoImg (eq $eff "false") }}
+  {{- $hasMetrics := false }}
+  {{- range $opts }}{{- if eq (toString .name) "metrics-enabled" }}{{- $hasMetrics = true }}{{- end }}{{- end }}
+  {{- if not $hasMetrics }}
+  {{- $opts = append $opts (dict "name" "metrics-enabled" "value" "true") }}
+  {{- end }}
   {{- end }}
   {{- with .Values.keycloak.startupProbe }}
   startupProbe:

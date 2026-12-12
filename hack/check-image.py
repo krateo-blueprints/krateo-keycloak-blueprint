@@ -9,8 +9,10 @@ Keycloak CR. The Krateo image is built for the root path, so:
   4. startOptimized=false at the root   -> false (explicit wins)
   5. override image, root path          -> image passes through, startOptimized unset (operator default)
   6. override image + relativePath      -> startOptimized false
-  7. startupProbe set                   -> rendered into spec.startupProbe; unset by default
-  8. self-test: a default render with startOptimized stripped is detected by the case-1 check
+  7. an unoptimized start of the Krateo image repeats metrics-enabled=true (baked into the image, lost on re-augmentation),
+     once, unless the user set it; not added at the root or for another image
+  8. startupProbe set                   -> rendered into spec.startupProbe; unset by default
+  9. self-test: a default render with startOptimized stripped is detected by the case-1 check
 """
 import re, shutil, subprocess, sys, tempfile
 from pathlib import Path
@@ -73,6 +75,23 @@ if rc != 0 or spec.get("image") != OVR or "startOptimized" in spec:
 rc, spec, err = render("--set", f"keycloak.image={OVR}", *REL)
 if rc != 0 or spec.get("image") != OVR or spec.get("startOptimized") is not False:
     errors.append(f"override image with relativePath must render startOptimized false (rc={rc}): {err.strip()[:200]}")
+
+def metrics(spec):
+    return [o for o in (spec.get("additionalOptions") or []) if o.get("name") == "metrics-enabled"]
+
+rc, spec, err = render(*REL)
+if rc != 0 or metrics(spec) != [{"name": "metrics-enabled", "value": "true"}]:
+    errors.append(f"unoptimized Krateo image must repeat metrics-enabled=true once (rc={rc}): {spec and metrics(spec)}")
+rc, spec, err = render(*REL, "--set", "keycloak.additionalOptions[0].name=metrics-enabled", "--set-string", "keycloak.additionalOptions[0].value=false")
+if rc != 0 or metrics(spec) != [{"name": "metrics-enabled", "value": "false"}]:
+    errors.append(f"a user's metrics-enabled must not be overridden or duplicated (rc={rc}): {spec and metrics(spec)}")
+rc, spec, err = render(*REL, "--set", "keycloak.startOptimized=false")
+if rc != 0 or len(metrics(spec)) != 1:
+    errors.append(f"explicit startOptimized=false must repeat metrics-enabled once (rc={rc})")
+for desc, a in (("root", []), ("override image", ["--set", f"keycloak.image={OVR}", *REL])):
+    rc, spec, err = render(*a)
+    if rc != 0 or metrics(spec):
+        errors.append(f"{desc}: metrics-enabled must not be added (rc={rc}): {spec and metrics(spec)}")
 
 rc, spec, err = render("--set", "keycloak.startupProbe.failureThreshold=900", "--set", "keycloak.startupProbe.periodSeconds=2")
 if rc != 0 or spec.get("startupProbe") != {"failureThreshold": 900, "periodSeconds": 2}:

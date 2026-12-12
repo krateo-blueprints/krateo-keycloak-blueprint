@@ -18,7 +18,7 @@ Keycloak plus the `krateo` login/email theme, pre-built (`db=postgres`, `health-
 path. The operator starts a custom image with `--optimized` and ignores build-time options in the custom resource, so the
 chart renders `spec.startOptimized` explicitly: `true` for this image at the root path, `false` when
 `keycloak.http.relativePath` is set (`http-relative-path` is a build-time option; the server re-augments at every start,
-slower), unset for another override. New values `keycloak.startOptimized` (explicit; `true` with a `relativePath` is refused)
+slower; the chart repeats the image's baked `metrics-enabled=true` in `additionalOptions`, which a re-augmentation would otherwise drop), unset for another override. New values `keycloak.startOptimized` (explicit; `true` with a `relativePath` is refused)
 and `keycloak.startupProbe` (`spec.startupProbe`). Gated by `hack/check-image.py` (lint) and the kind end-to-end
 `hack/e2e/image.sh` (`e2e.yaml`). Behaviour change: installs that left `keycloak.image` empty now get the Krateo image;
 set `keycloak.image: ""` to keep the operator's own.
