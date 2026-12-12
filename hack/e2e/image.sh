@@ -89,6 +89,30 @@ arm() {
   waitfor 180 kc -n "$NS" wait --for=condition=Ready keycloak/keycloak --timeout=5s \
     && pass "[$ns] Keycloak CR Ready" || { fail "[$ns] Keycloak CR not Ready"; kc -n "$NS" get pods,keycloak; return 1; }
   t1=$(date -u +%s)
+  # Observed: the operator may roll the StatefulSet once shortly after the first Ready. Let it settle (and say so) so the
+  # assertions read the final pod; when it happened, print what the two StatefulSet revisions differ in.
+  local uid0 uid1
+  uid0=$(kc -n "$NS" get pod keycloak-0 -o jsonpath='{.metadata.uid}')
+  sleep 45
+  waitfor 120 kc -n "$NS" wait --for=condition=Ready pod/keycloak-0 --timeout=5s
+  uid1=$(kc -n "$NS" get pod keycloak-0 -o jsonpath='{.metadata.uid}')
+  if [ "$uid0" != "$uid1" ]; then
+    echo "NOTE [$ns] the operator replaced pod keycloak-0 after the first Ready (rolling update); StatefulSet revisions differ in:"
+    kc -n "$NS" get controllerrevision -o json | jq '[.items|sort_by(.revision)|.[]|.data.spec.template]|[.[0],.[-1]]' > "$OUT/revisions-$ns.json"
+    python3 - "$OUT/revisions-$ns.json" <<'PY'
+import json, sys
+a, b = json.load(open(sys.argv[1]))
+def flat(o, p=""):
+    if isinstance(o, dict):
+        for k, v in o.items(): yield from flat(v, f"{p}.{k}")
+    elif isinstance(o, list):
+        for i, v in enumerate(o): yield from flat(v, f"{p}[{i}]")
+    else: yield p, o
+fa, fb = dict(flat(a)), dict(flat(b))
+for k in sorted(set(fa) | set(fb)):
+    if fa.get(k) != fb.get(k) and "ASSWORD" not in str(k).upper(): print(f"  {k}: {str(fa.get(k))[:120]!r} -> {str(fb.get(k))[:120]!r}")
+PY
+  fi
 
   # --- assertions on the object model
   local cr spec_so image_id args start ready
@@ -121,11 +145,14 @@ arm() {
   [ "$iss" = "$PUBLIC$base/realms/master" ] && pass "[$ns] issuer is $iss" || fail "[$ns] issuer is '$iss', want $PUBLIC$base/realms/master"
   code=$(curl -s -o "$WK/console-$ns.html" -w '%{http_code}' "$u$base/admin/master/console/")
   grep -qi 'keycloak' "$WK/console-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master admin console served (200)" || fail "[$ns] admin console -> $code"
-  # the authorization endpoint redirects to the login form: follow it with the session cookie
-  code=$(curl -s -L -c "$WK/jar-$ns" -b "$WK/jar-$ns" -o "$WK/login-$ns.html" -w '%{http_code}' -G "$u$base/realms/master/protocol/openid-connect/auth" \
-    --data-urlencode client_id=security-admin-console --data-urlencode response_type=code --data-urlencode scope=openid \
-    --data-urlencode "redirect_uri=$PUBLIC$base/admin/master/console/")
-  grep -q 'name="username"\|id="username"' "$WK/login-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master login page served with the username field (200)" || fail "[$ns] login page -> $code"
+  # the authorization endpoint redirects to the login form: follow by hand, mapping the public host to the port-forward
+  local url="$u$base/realms/master/protocol/openid-connect/auth?client_id=security-admin-console&response_type=code&scope=openid&redirect_uri=$PUBLIC$base/admin/master/console/" loc hop
+  : > "$WK/jar-$ns"
+  for hop in 1 2 3 4 5; do
+    code=$(curl -s -c "$WK/jar-$ns" -b "$WK/jar-$ns" -o "$WK/login-$ns.html" -D "$WK/h-$ns" -w '%{http_code}' "$url")
+    case "$code" in 3??) loc=$(awk 'tolower($1)=="location:"{sub(/\r$/,"");print $2}' "$WK/h-$ns"); url=${loc/#$PUBLIC/$u};; *) break;; esac
+  done
+  grep -q 'name="username"\|id="username"' "$WK/login-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master login page served with the username field (200)" || fail "[$ns] login page -> $code (last location: ${loc:-none})"
   # metrics-enabled is baked into the image: the optimized arm has it from the build, the unoptimized arm because the chart repeats it
   code=$(curl -s -o "$WK/metrics-$ns.txt" -w '%{http_code}' "http://127.0.0.1:$mport$base/metrics")
   [ "$code" = 200 ] && pass "[$ns] management GET $base/metrics -> 200" || fail "[$ns] metrics -> $code"
