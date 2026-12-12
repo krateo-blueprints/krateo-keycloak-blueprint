@@ -11,6 +11,19 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-12 — 0.5.3: metrics-enabled always rendered for the Krateo image
+
+The chart appended `metrics-enabled: "true"` to `spec.additionalOptions` only on an unoptimized start. With the default
+image at the root path (`startOptimized: true`) it was omitted, and the operator, which decides about the ServiceMonitor
+from the CR's options and not from the image, set `HasErrors` ("A ServiceMonitor will not be created because
+`metrics-enabled` is not true") and created none even with the Prometheus Operator present. The chart now always renders
+`metrics-enabled=true` for the Krateo image; a user's own `metrics-enabled` entry is kept unchanged and not duplicated.
+Safe on an optimized start: Keycloak 26.6.3 (`Picocli.validateBuildtime`) refuses only build-time options whose value
+differs from the persisted one, and this equals the baked value. Gated by `hack/check-image.py` (including a negative
+control that the pre-fix template fails) and by `hack/e2e/image.sh` (no `HasErrors` mentioning metrics-enabled, no
+build-options-differ line in the server log, each with a positive control). Released as one 0.5.3 tag: `keycloak` and
+`keycloak-operator` share the version line.
+
 ## 2026-12-12 — default image: Krateo Keycloak 26.6.3-0.1.2
 
 `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.6.3-0.1.2`, pinned by digest
