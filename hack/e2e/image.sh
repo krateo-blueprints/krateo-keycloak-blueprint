@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Kind end-to-end of the default Krateo Keycloak image: the keycloak-operator and keycloak charts from THIS working tree
+# plus CloudNativePG (the default db.provider), in two arms:
+#   root  - chart defaults: the pinned image, startOptimized true, served at the root
+#   path  - keycloak.http.relativePath=/keycloak: startOptimized false, served under /keycloak
+# Each arm asserts the pod runs the pinned digest, discovery answers 200, the master admin console and login page are
+# served, and the `krateo` theme is listed for login and email in /admin/serverinfo.
+#
+#   hack/e2e/image.sh            (from the repo root; needs kind, kubectl, helm, jq, curl, python3, docker)
+#
+# Env: OUT (artifact dir, ./out). Credentials are read in-cluster into files of mode 600 and never printed.
+# Exit status: the number of FAILed lines.
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+NAME=${CLUSTER_NAME:-kc-image-e2e}
+CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.28.3}   # CloudNativePG 1.29.1, the version docs/usage.md installs
+OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
+WK=$(mktemp -d); KCFG=$(mktemp)
+export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
+kc() { kubectl --kubeconfig "$KCFG" "$@"; }
+hm() { helm --kubeconfig "$KCFG" "$@"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+step() { echo; echo "== $(date -u +%H:%M:%SZ) $* =="; }
+FAILS=0
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; FAILS=$((FAILS+1)); }
+PUBLIC=https://keycloak.example.com
+PF_PID=
+
+cleanup() {
+  rc=$?
+  echo "== cleanup rc=$rc $(now)"
+  [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null
+  if [ -s "$KCFG" ]; then
+    kc get pods -A -o wide > "$OUT/pods.txt" 2>&1
+    kc get keycloak -A -o yaml > "$OUT/keycloak-cr.yaml" 2>&1
+    if [ $rc != 0 ] || [ $FAILS != 0 ]; then
+      kc get events -A --sort-by=.lastTimestamp 2>&1 | tail -150 > "$OUT/events.txt"
+      kc -n keycloak-system logs deploy/keycloak-operator --tail=120 > "$OUT/keycloak-operator.log" 2>&1
+      for ns in kc-root kc-path; do kc -n $ns logs keycloak-0 --tail=200 > "$OUT/keycloak-$ns.log" 2>&1; done
+    fi
+    kind delete cluster --name "$NAME" --kubeconfig "$KCFG" 2>&1 | tail -2
+  fi
+  rm -rf "$KCFG" "$WK"
+}
+trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+
+stamp_chart() { rm -rf "$2"; cp -r "$1" "$2" && sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" "$2/Chart.yaml" && rm -f "$2/Chart.yaml.bak"; }
+waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
+
+step "kind cluster"
+echo "start $(now); kind $(kind version); helm $(helm version --short)"
+kind get clusters 2>&1 | grep -qx "$NAME" && { echo "cluster $NAME exists, refusing"; exit 3; }
+kind create cluster --name "$NAME" --kubeconfig "$KCFG" --wait 180s || exit 1
+[ "$(kc config current-context)" = "kind-$NAME" ] || { echo "wrong context"; exit 2; }
+
+stamp_chart "$ROOT/helm/keycloak-operator" "$WK/operator"
+stamp_chart "$ROOT/helm/keycloak" "$WK/keycloak"
+DEFAULT_IMAGE=$(hm show values "$WK/keycloak" | awk '/^  image: /{print $2}')
+DIGEST=${DEFAULT_IMAGE##*@}
+echo "default image: $DEFAULT_IMAGE"
+case "$DEFAULT_IMAGE" in ghcr.io/krateo-blueprints/krateo-keycloak:*@sha256:*) pass "chart default image is the Krateo image pinned by digest";; *) fail "chart default image is not tag@digest: $DEFAULT_IMAGE"; exit 1;; esac
+
+step "CloudNativePG chart $CNPG_CHART_VERSION"
+hm repo add cnpg https://cloudnative-pg.github.io/charts > "$WK/repo.log" 2>&1 || { cat "$WK/repo.log"; exit 1; }
+hm install cnpg cnpg/cloudnative-pg --version "$CNPG_CHART_VERSION" -n cnpg-system --create-namespace --wait --timeout 8m > "$WK/cnpg.log" 2>&1 \
+  && pass "cloudnative-pg chart $CNPG_CHART_VERSION" || { fail "cloudnative-pg chart"; tail -20 "$WK/cnpg.log"; exit 1; }
+
+step "keycloak-operator chart (watches both arms' namespaces)"
+kc create ns kc-root >/dev/null; kc create ns kc-path >/dev/null
+hm install keycloak-operator "$WK/operator" -n keycloak-system --create-namespace \
+  --set 'watchNamespaces=kc-root\,kc-path' --set startupProbe.failureThreshold=60 > "$WK/op.log" 2>&1 \
+  && pass "keycloak-operator chart" || { fail "keycloak-operator chart"; tail -20 "$WK/op.log"; exit 1; }
+kc -n keycloak-system rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "keycloak operator Ready" \
+  || { fail "operator not Ready"; kc -n keycloak-system get pods; exit 1; }
+
+# arm <namespace> <relative path or ""> <expected startOptimized> <helm --set args...>
+arm() {
+  local ns=$1 rp=$2 want=$3; shift 3
+  local base="" t0 t1
+  [ -n "$rp" ] && base=$rp
+  step "arm $ns: chart defaults${rp:+ + relativePath $rp}"
+  t0=$(date -u +%s)
+  hm install keycloak "$WK/keycloak" -n "$ns" --set keycloak.ingress.enabled=false "$@" > "$WK/kc-$ns.log" 2>&1 \
+    && pass "[$ns] keycloak chart installed" || { fail "[$ns] keycloak chart"; tail -20 "$WK/kc-$ns.log"; return 1; }
+  waitfor 60 kc -n "$ns" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db --timeout=5s \
+    && pass "[$ns] CNPG cluster Ready" || { fail "[$ns] CNPG cluster not Ready"; kc -n "$ns" get cluster,pods; return 1; }
+  waitfor 180 kc -n "$ns" wait --for=condition=Ready keycloak/keycloak --timeout=5s \
+    && pass "[$ns] Keycloak CR Ready" || { fail "[$ns] Keycloak CR not Ready"; kc -n "$ns" get pods,keycloak; return 1; }
+  t1=$(date -u +%s)
+
+  # --- assertions on the object model
+  local cr spec_so image_id args start ready
+  spec_so=$(kc -n "$ns" get keycloak keycloak -o json | jq -c '.spec.startOptimized')
+  [ "$spec_so" = "$want" ] && pass "[$ns] spec.startOptimized is $want" || fail "[$ns] spec.startOptimized is $spec_so, want $want"
+  args=$(kc -n "$ns" get pod keycloak-0 -o json | jq -r '[.spec.containers[0].args[]?, .spec.containers[0].command[]?]|join(" ")')
+  echo "[$ns] container command/args: $args"
+  if [ "$want" = true ]; then
+    case " $args " in *" --optimized "*) pass "[$ns] the server starts with --optimized";; *) fail "[$ns] the server does not start with --optimized";; esac
+  else
+    case " $args " in *" --optimized "*) fail "[$ns] the server starts with --optimized, want a re-augmenting start";; *) pass "[$ns] the server starts without --optimized";; esac
+  fi
+  image_id=$(kc -n "$ns" get pod keycloak-0 -o json | jq -r '.status.containerStatuses[0].imageID')
+  case "$image_id" in *"$DIGEST") pass "[$ns] the pod runs the pinned digest ($DIGEST)";; *) fail "[$ns] pod imageID $image_id does not end in $DIGEST";; esac
+  # pod start to Ready, from the pod's own timestamps (includes the image pull on the first arm; the node caches it for the second)
+  start=$(kc -n "$ns" get pod keycloak-0 -o json | jq -r '.status.startTime')
+  ready=$(kc -n "$ns" get pod keycloak-0 -o json | jq -r '.status.conditions[]|select(.type=="Ready")|.lastTransitionTime')
+  echo "DURATION [$ns] pod startTime=$start ready=$ready seconds=$(( $(date -u -d "$ready" +%s) - $(date -u -d "$start" +%s) )) (chart install to Keycloak CR Ready: $((t1-t0))s)"
+  kc -n "$ns" logs keycloak-0 2>/dev/null | grep -E 'Keycloak [0-9.]+ .* started in|Updating the configuration and installing your custom providers|Server configuration updated and persisted' | sed 's/^/[log] /' | head -5
+
+  # --- assertions over HTTP (port-forward; the admin credentials stay in files of mode 600)
+  local port=$((18080 + RANDOM % 500)); local u="http://127.0.0.1:$port"
+  kc -n "$ns" port-forward svc/keycloak-service "$port":8080 > "$WK/pf-$ns.log" 2>&1 & PF_PID=$!
+  waitfor 12 curl -s -o /dev/null "$u$base/realms/master" || { fail "[$ns] port-forward did not come up"; cat "$WK/pf-$ns.log"; return 1; }
+  local code
+  code=$(curl -s -o "$WK/disc-$ns.json" -w '%{http_code}' "$u$base/realms/master/.well-known/openid-configuration")
+  [ "$code" = 200 ] && pass "[$ns] GET $base/realms/master/.well-known/openid-configuration -> 200" || fail "[$ns] discovery -> $code"
+  local iss; iss=$(jq -r '.issuer' "$WK/disc-$ns.json" 2>/dev/null)
+  [ "$iss" = "$PUBLIC$base/realms/master" ] && pass "[$ns] issuer is $iss" || fail "[$ns] issuer is '$iss', want $PUBLIC$base/realms/master"
+  code=$(curl -s -o "$WK/console-$ns.html" -w '%{http_code}' "$u$base/admin/master/console/")
+  grep -qi 'keycloak' "$WK/console-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master admin console served (200)" || fail "[$ns] admin console -> $code"
+  code=$(curl -s -o "$WK/login-$ns.html" -w '%{http_code}' -G "$u$base/realms/master/protocol/openid-connect/auth" \
+    --data-urlencode client_id=security-admin-console --data-urlencode response_type=code --data-urlencode scope=openid \
+    --data-urlencode "redirect_uri=$PUBLIC$base/admin/master/console/")
+  grep -q 'name="username"\|id="username"' "$WK/login-$ns.html" && [ "$code" = 200 ] && pass "[$ns] master login page served with the username field (200)" || fail "[$ns] login page -> $code"
+  if [ -n "$rp" ]; then
+    code=$(curl -s -o /dev/null -w '%{http_code}' "$u/realms/master/.well-known/openid-configuration")
+    [ "$code" = 404 ] && pass "[$ns] the root path is not served (404)" || fail "[$ns] root path answers $code, want 404"
+  fi
+
+  umask 077
+  kc -n "$ns" get secret keycloak-bootstrap-admin -o json | jq -j '"client_id=admin-cli&grant_type=password&username=\(.data.username|@base64d)&password=\(.data.password|@base64d)"' > "$WK/cred-$ns"
+  code=$(curl -s -o "$WK/token-$ns.json" -w '%{http_code}' -d @"$WK/cred-$ns" "$u$base/realms/master/protocol/openid-connect/token")
+  if [ "$code" = 200 ]; then
+    jq -r '"Authorization: Bearer \(.access_token)"' "$WK/token-$ns.json" > "$WK/hdr-$ns"
+    code=$(curl -s -o "$WK/serverinfo-$ns.json" -w '%{http_code}' -H @"$WK/hdr-$ns" "$u$base/admin/serverinfo")
+    if [ "$code" = 200 ]; then
+      echo "[$ns] themes.login: $(jq -c '[.themes.login[].name]' "$WK/serverinfo-$ns.json")"
+      echo "[$ns] themes.email: $(jq -c '[.themes.email[].name]' "$WK/serverinfo-$ns.json")"
+      jq -e '[.themes.login[].name]|index("krateo")' "$WK/serverinfo-$ns.json" >/dev/null && pass "[$ns] theme krateo listed in themes.login" || fail "[$ns] theme krateo not in themes.login"
+      jq -e '[.themes.email[].name]|index("krateo")' "$WK/serverinfo-$ns.json" >/dev/null && pass "[$ns] theme krateo listed in themes.email" || fail "[$ns] theme krateo not in themes.email"
+    else fail "[$ns] GET /admin/serverinfo -> $code"; fi
+  else fail "[$ns] admin token -> $code"; fi
+  rm -f "$WK/cred-$ns" "$WK/token-$ns.json" "$WK/hdr-$ns"
+  kill "$PF_PID" 2>/dev/null; PF_PID=
+}
+
+arm kc-root "" true
+arm kc-path /keycloak false --set keycloak.http.relativePath=/keycloak --set "keycloak.hostname=$PUBLIC/keycloak"
+
+echo; echo "RESULT fails=$FAILS"
+exit $FAILS

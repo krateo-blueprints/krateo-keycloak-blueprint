@@ -6,7 +6,8 @@ metadata:
     {{- include "keycloak.labels" . | nindent 4 }}
 spec:
   instances: {{ .Values.keycloak.instances }}
-  {{- with .Values.keycloak.image }}
+  {{- $img := .Values.keycloak.image | default "" }}
+  {{- with $img }}
   image: {{ . | quote }}
   {{- end }}
   db:
@@ -73,6 +74,26 @@ spec:
   {{- fail (printf "keycloak.hostname %q must end with keycloak.http.relativePath %q (e.g. https://portal.example.com%s): Keycloak builds the token issuer from hostname, and serves under the relative path" .Values.keycloak.hostname $rp $rp) }}
   {{- end }}
   {{- $opts = append $opts (dict "name" "http-relative-path" "value" $rp) }}
+  {{- end }}
+  {{- /* spec.startOptimized: the operator starts a custom image with --optimized and then ignores every
+         build-time option in this CR. The Krateo image is built for the root path, so it starts optimized
+         there; http-relative-path is a build-time option, so under a relativePath the server must start
+         unoptimized and re-augment. keycloak.startOptimized (null = this rule) overrides it. */ -}}
+  {{- $krateoImg := or (hasPrefix "ghcr.io/krateo-blueprints/krateo-keycloak:" $img) (hasPrefix "ghcr.io/krateo-blueprints/krateo-keycloak@" $img) }}
+  {{- $so := .Values.keycloak.startOptimized }}
+  {{- if and (kindIs "bool" $so) $so $rp }}
+  {{- fail (printf "keycloak.startOptimized=true cannot be combined with keycloak.http.relativePath %q: http-relative-path is a build-time option and an optimized start ignores it. Leave startOptimized unset (the chart then starts unoptimized under a relativePath) or set it to false" $rp) }}
+  {{- end }}
+  {{- if kindIs "bool" $so }}
+  startOptimized: {{ $so }}
+  {{- else if $rp }}
+  startOptimized: false
+  {{- else if $krateoImg }}
+  startOptimized: true
+  {{- end }}
+  {{- with .Values.keycloak.startupProbe }}
+  startupProbe:
+    {{- toYaml . | nindent 4 }}
   {{- end }}
   {{- with $opts }}
   additionalOptions:

@@ -1,0 +1,52 @@
+name: e2e
+
+# Kind end-to-end of the default Krateo Keycloak image (hack/e2e/image.sh): keycloak-operator and keycloak charts from the
+# working tree plus CloudNativePG, one arm at the root path (startOptimized true) and one under keycloak.http.relativePath
+# (startOptimized false). No secrets: Keycloak runs in the cluster and every credential is generated inside it.
+on:
+  pull_request:
+    paths:
+      - "helm/**"
+      - "hack/e2e/**"
+      - ".github/workflows/e2e.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      # Installs the kind binary only; the script creates its own cluster with an explicit kubeconfig.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: End-to-end
+        timeout-minutes: 35
+        env:
+          OUT: ${{ runner.temp }}/out
+        run: hack/e2e/image.sh 2>&1 | tee "${RUNNER_TEMP}/e2e.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary (verdicts and durations only)
+        if: always()
+        run: |
+          {
+            echo '### Krateo Keycloak image end-to-end'
+            echo '```'
+            grep -hE '^PASS |^FAIL |^DURATION |^\[[a-z-]+\] (themes|container|log)|^RESULT |^\[log\]' "${RUNNER_TEMP}/e2e.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
