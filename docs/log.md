@@ -92,7 +92,7 @@ render the same objects under every release's values (0.2.4 to 0.4.0).
 ## 2026-11-13 — 0.4.0: Keycloak under a path prefix (`keycloak.http.relativePath`)
 
 For a gateway that exposes the platform on one host at per-component paths (the installer's path-mode
-exposure on krateo-057, where no Keycloak subdomain is available), the keycloak chart can serve Keycloak
+exposure on a shared GKE test cluster, where no Keycloak subdomain is available), the keycloak chart can serve Keycloak
 under a prefix: `keycloak.http.relativePath` renders Keycloak's `http-relative-path` (the operator CRD
 has no native field). The render refuses unless `keycloak.hostname` ends with the same path, because
 Keycloak builds the issuer from `hostname`; a mismatch would mint tokens whose issuer the gateway does
@@ -146,15 +146,15 @@ gated in lint.
 schema refuses a bare host. The reason is that **the default must not depend on a proxy
 header the chart does not control**; it is not that a bare host always fails. With a bare
 host the scheme comes from `X-Forwarded-Proto`, so it is right only where the proxy sends
-that header. Found on the gate 1 cluster: behind a TLS-terminating Gateway that sends no
-`X-Forwarded-Proto`, Keycloak 26.6.3 advertised `http://keycloak.gate1.cmp.krateo.dev/realms/krateo`
+that header. Found on a gated test cluster: behind a TLS-terminating Gateway that sends no
+`X-Forwarded-Proto`, Keycloak 26.6.3 advertised `http://keycloak.example.com/realms/krateo`
 even with `proxyHeaders: xforwarded`. The failure was **silent**: 200s, a valid
 certificate, a working console. Only a consumer that validates the scheme
 (selfservice's parent-SSO helper) noticed, so a deployment without one would carry an
 http issuer indefinitely. That is why the schema enforces it rather than a docs note.
 
 Verified on the same cluster with the URL form: all 13 URL-valued fields of
-`/realms/krateo/.well-known/openid-configuration` are `https://keycloak.gate1.cmp.krateo.dev/…`,
+`/realms/krateo/.well-known/openid-configuration` are `https://keycloak.example.com/…`,
 with no other host and no port. The operator already accepts a URL here and derives the
 Ingress host from it (`KeycloakIngressDependentResource`, `new URL(hostname).getHost()`,
 Keycloak 26.6.3).
