@@ -20,6 +20,7 @@ sources:
 maintainers:
   - name: krateo
 annotations:
-  krateo.io/category: security
+  krateo.io/kind: outcome
+  krateo.io/category: identity
   krateo.io/maturity: beta
   krateoSupportedVersion: ">= 2.5.1"
