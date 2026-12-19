@@ -147,6 +147,45 @@ unchanged); CI enables it against the in-cluster store and checks the variables 
 GCS, so whether GCS needs it, and that the rest of the path works there, is not verified by CI. The native `google`
 credential kind (a `gs://` path) is the alternative and does not use boto3.
 
+**Credential Secret from an External Secrets Operator ExternalSecret.** Instead of creating the credential Secret
+yourself, the chart can produce it: `db.cloudnativepg.backup.objectStore.externalSecret.enabled: true` renders one
+`ExternalSecret` (`external-secrets.io/v1`) named `<clusterName>-objectstore-credentials`, with `target.creationPolicy:
+Owner`, producing a Secret of the same name (keys `ACCESS_KEY_ID`, `ACCESS_SECRET_KEY` and optionally `REGION` for `s3`,
+`credentials.json` for `google`). The ObjectStore points at that Secret automatically, so leave `s3.*` / `google.*`
+(references to a Secret you supply) empty: the two are mutually exclusive and the render refuses both together. `key` is the
+**remote** key in your store and `property` an optional field of it. Needs the External Secrets Operator serving
+`external-secrets.io/v1` (the render fails naming it otherwise; offline, pass `--api-versions external-secrets.io/v1/ExternalSecret`).
+Exactly one of `s3` (both `accessKeyId.key` and `secretAccessKey.key`) or `google` (`applicationCredentials.key`);
+`google.gkeEnvironment` needs no credential and is refused with it; it requires `objectStore.enabled`. Like the
+ObjectStore and the Cluster, the ExternalSecret carries `helm.sh/resource-policy: keep`, so the kept Cluster keeps its
+credential after an uninstall.
+
+```yaml
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        enabled: true
+        destinationPath: s3://example-bucket/keycloak
+        endpointURL: https://s3.example.invalid
+        externalSecret:
+          enabled: true
+          refreshInterval: 1h
+          secretStoreRef:
+            kind: ClusterSecretStore     # or SecretStore
+            name: example-store
+          s3:
+            accessKeyId:
+              key: example/keycloak-backup     # remote key
+              property: access_key             # optional field of it
+            secretAccessKey:
+              key: example/keycloak-backup
+              property: secret_key
+```
+
+CI exercises this with ESO 3.0.0 and its kubernetes provider reading a seeded Secret: the ExternalSecret becomes Ready, the
+produced Secret has the expected key names and the remote values, and WAL archiving and a base backup succeed through it.
+
 **Relation to volume snapshots.** `backup.volumeSnapshot.className` is a separate, independent path (CSI snapshots of
 the PVC). Both can be enabled; they do not share state. Only the object store gives point-in-time recovery, because it
 holds the WAL stream.

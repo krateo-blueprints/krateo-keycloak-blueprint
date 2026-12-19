@@ -72,6 +72,16 @@ objects behind. The label is now `{{ .Release.Service }}` (renders `Helm`), the 
 those four lines; the selectors still hold only `app.kubernetes.io/name`. No version change; it ships with the
 next release.
 
+## 2026-12-20 — keycloak: object-store credential Secret from an ExternalSecret
+
+**keycloak**: `db.cloudnativepg.backup.objectStore.externalSecret` (off by default) renders one External Secrets Operator
+`ExternalSecret` (`external-secrets.io/v1`, `<clusterName>-objectstore-credentials`, creationPolicy Owner, kept) and points the
+ObjectStore at the Secret it produces. Mutually exclusive with the `s3.*` / `google.*` Secret references; the render
+refuses both together, no remote key, an incomplete s3 pair, s3 and google together, `gkeEnvironment`, a missing
+`secretStoreRef.name`, no `objectStore.enabled`, and a cluster without the ExternalSecret kind. Every render with it off is
+byte-identical to 0.6.0 (`hack/check-object-store-backups.py`, BASE_TAG 0.6.0). `e2e-backups` runs an arm whose credentials come
+only through the ExternalSecret (ESO 3.0.0, kubernetes provider).
+
 ## 2026-12-19 — keycloak: opt-in object-store backups with point-in-time restore (barman-cloud plugin)
 
 **keycloak**: `db.cloudnativepg.backup.objectStore` renders an `ObjectStore`, the Cluster's `spec.plugins`
