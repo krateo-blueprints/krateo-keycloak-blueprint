@@ -173,6 +173,19 @@ db:
         # fires before the instance pod has the plugin sidecar and fails) and before an upgrade. Needs enabled.
         # README: "Backups on demand". Names are DNS labels, unique.
         onDemandBackups: []
+        # Alerts on the WAL archiving, for the observability stack of the platform (Alert, observability.krateo.io/v1alpha1,
+        # krateo-platformops/alert-provider; the CRD is NOT installed by this chart: install alert-provider-crds first). Off by
+        # default. Rendered only when enabled here AND objectStore.enabled. Two Alerts, <clusterName>-wal-archiving-failing (the
+        # archiver's error lines, at least failureThreshold in interval) and <clusterName>-wal-archiving-stopped (no success line in
+        # absenceWindow). They read the container logs of the Cluster's pods, so the collector must ship container logs.
+        # README: "Alerting on archiving".
+        alerts:
+          enabled: false
+          interval: 15m           # evaluation window of the failures alert: 1m, 5m, 15m, 30m, 1h, 6h, 12h or 1d
+          failureThreshold: 3     # the failures alert fires at this many failed attempts in interval (PostgreSQL retries about once a minute)
+          absenceWindow: 15m      # the stopped alert fires when no WAL file was archived in this window; MUST exceed archive_timeout
+                                  # (CloudNativePG default 5min), so 15m or longer, and long enough for the database's own write rate
+          runbook: ""             # "" = the chart's runbook for both alerts; set to replace it (at most 3000 characters)
     # Restore side by side: a SECOND Cluster, bootstrapped from the object store, next to the untouched main
     # Cluster. Enabling it never touches the main Cluster; verify the data, then switch with `serve`. Needs the
     # barman-cloud plugin (see objectStore above). Decommissioning either Cluster is an explicit kubectl delete

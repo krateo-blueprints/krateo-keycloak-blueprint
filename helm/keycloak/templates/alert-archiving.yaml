@@ -1,0 +1,85 @@
+{{- /*
+Opt-in alerts on the object-store WAL archiving of the Cluster (Alert, observability.krateo.io/v1alpha1, the kind of
+krateo-platformops/alert-provider, evaluated by HyperDX as ClickHouse SQL over otel_logs). Rendered only when the object
+store AND db.cloudnativepg.backup.objectStore.alerts.enabled are on. Read with dig, so an upgrade with --reuse-values
+from a release without the key renders nothing new.
+
+Two alerts, because the two ways archiving breaks look different in the logs:
+  - <cluster>-wal-archiving-failing: the archiver logs an error line for every failed attempt (bad credentials, missing
+    bucket, unreachable endpoint). thresholdType above, at least failureThreshold such lines in the interval.
+  - <cluster>-wal-archiving-stopped: no success line at all in absenceWindow. thresholdType below 1 over a log count (the
+    alert-provider has no absence for a metric alert; a log count of 0 is the absence). Catches what the first cannot see:
+    a sidecar that is not running, a Cluster that never archives, a collector that lost the lines.
+
+The Alert CRD is NOT installed by this chart: install alert-provider-crds first (README "Alerting on archiving").
+The log lines are the barman-cloud plugin's (barman-cloud v0.7.0 pkg/walarchive/cmd.go, in plugin-barman-cloud v0.16.0),
+JSON, field msg; the pods are the Cluster's instance pods; the collector must ship container logs.
+*/ -}}
+{{- $cnpg := .Values.db.cloudnativepg | default dict }}
+{{- $os := dig "backup" "objectStore" dict $cnpg }}
+{{- $al := $os.alerts | default dict }}
+{{- if and $al.enabled (not $os.enabled) }}
+{{- fail "db.cloudnativepg.backup.objectStore.alerts.enabled needs db.cloudnativepg.backup.objectStore.enabled (the alerts watch the WAL archiving that the object store turns on)" }}
+{{- end }}
+{{- if and (eq .Values.db.provider "cloudnativepg") $os.enabled $al.enabled }}
+{{- $cluster := .Values.db.cloudnativepg.clusterName }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $cluster) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.alerts: clusterName %q is not a DNS label, so it cannot be put into the alert's SQL" $cluster) }}
+{{- end }}
+{{- $ints := list "1m" "5m" "15m" "30m" "1h" "6h" "12h" "1d" }}
+{{- $interval := $al.interval | default "15m" }}
+{{- $window := $al.absenceWindow | default "15m" }}
+{{- range $k, $v := dict "interval" $interval "absenceWindow" $window }}
+{{- if not (has $v $ints) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.alerts.%s %q must be one of %s (the Alert CRD's intervals)" $k $v (join ", " $ints)) }}
+{{- end }}
+{{- end }}
+{{- /* archive_timeout is 5min in CloudNativePG (pkg/postgres/configuration.go, GlobalDefaultSettings): a window of 5m or less can
+       be empty on a healthy, busy database. */ -}}
+{{- if has $window (list "1m" "5m") }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.alerts.absenceWindow %q must exceed CloudNativePG's archive_timeout (5min), or a healthy Cluster fires the alert; use 15m or longer" $window) }}
+{{- end }}
+{{- /* not `default`: 0 is empty to it, and 0 must be refused, not turned into 3 */ -}}
+{{- $threshold := 3 }}
+{{- if hasKey $al "failureThreshold" }}{{ $threshold = $al.failureThreshold | int }}{{ end }}
+{{- if lt $threshold 1 }}
+{{- fail "db.cloudnativepg.backup.objectStore.alerts.failureThreshold must be at least 1" }}
+{{- end }}
+{{- $ns := .Release.Namespace }}
+{{- $scope := printf "ResourceAttributes['telemetry.source'] = '' AND ResourceAttributes['k8s.namespace.name'] = '%s' AND match(ResourceAttributes['k8s.pod.name'], '^%s-[0-9]+$')" $ns $cluster }}
+{{- $runbook := $al.runbook | default (printf "1. Read what PostgreSQL and CloudNativePG report. The Cluster's ContinuousArchiving condition (reason and message): kubectl -n %s get cluster %s -o jsonpath='{.status.conditions}'. On the primary, the archiver's own counters: kubectl -n %s exec <primary pod> -c postgres -- psql -U postgres -c 'select archived_count, failed_count, last_archived_wal, last_archived_time, last_failed_wal, last_failed_time from pg_stat_archiver'. A rising failed_count or an old last_archived_time confirms it. 2. Read the cause in the plugin sidecar's log: kubectl -n %s logs <primary pod> -c plugin-barman-cloud --since=1h, the lines with the message 'Failed archiving WAL: PostgreSQL will retry' carry the error (credentials refused, bucket or endpoint not found, certificate, network). A primary with no such lines and no 'Archived WAL file' lines is not reaching the sidecar: check that the pod has the plugin-barman-cloud container and that the plugin Deployment in the CloudNativePG operator's namespace is running. 3. Check the ObjectStore %s-objectstore (destinationPath, endpointURL) and the Secret it references (rotated or expired credentials; the ExternalSecret that produces it, if any). 4. Do not delete the pod, the PVC or any WAL file to make the alert go quiet. PostgreSQL keeps every WAL file it has not archived on the primary's volume and retries, so archiving resumes by itself, and uploads the backlog, once the cause is fixed; deleting WAL loses the recovery points it holds, and the backlog fills the volume if the cause stays, so act before storage runs out. 5. Until archiving works, the recovery point is the last archived WAL, not the last base backup: the point-in-time recovery window is shrinking. A planned outage of the store or of the database is a MaintenanceWindow, not a reason to disable this alert." $ns $cluster $ns $ns $cluster) }}
+---
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ $cluster }}-wal-archiving-failing
+  namespace: {{ $ns }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+spec:
+  displayName: {{ printf "Keycloak database %s: WAL archiving failing" $cluster | quote }}
+  severity: High
+  where: {{ printf "%s AND JSONExtractString(Body, 'msg') = 'Failed archiving WAL: PostgreSQL will retry'" $scope | quote }}
+  threshold: {{ $threshold }}
+  thresholdType: above
+  interval: {{ $interval }}
+  description: {{ printf "The Keycloak database %s cannot archive its WAL to the object store (at least %d failed attempts in %s), so point-in-time recovery stops advancing." $cluster $threshold $interval | quote }}
+  runbook: {{ $runbook | quote }}
+---
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ $cluster }}-wal-archiving-stopped
+  namespace: {{ $ns }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+spec:
+  displayName: {{ printf "Keycloak database %s: WAL archiving stopped" $cluster | quote }}
+  severity: High
+  where: {{ printf "%s AND JSONExtractString(Body, 'msg') = 'Archived WAL file'" $scope | quote }}
+  threshold: 1
+  thresholdType: below
+  interval: {{ $window }}
+  description: {{ printf "The Keycloak database %s archived no WAL file in the last %s, though PostgreSQL closes a segment at least every 5 minutes while it is written to, so the real recovery point may be far behind the last base backup." $cluster $window | quote }}
+  runbook: {{ $runbook | quote }}
+{{- end }}

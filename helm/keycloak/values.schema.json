@@ -357,6 +357,34 @@
                       "uniqueItems": true,
                       "description": "Names of base backups to request once; each renders a Backup <clusterName>-<name> (method plugin), kept on removal."
                     },
+                    "alerts": {
+                      "type": "object",
+                      "description": "Alerts on the WAL archiving (Alert of alert-provider; its CRD is not installed by this chart). Rendered only with objectStore.enabled.",
+                      "properties": {
+                        "enabled": { "type": "boolean" },
+                        "interval": {
+                          "type": "string",
+                          "enum": ["1m", "5m", "15m", "30m", "1h", "6h", "12h", "1d"],
+                          "description": "Evaluation window of the failures alert."
+                        },
+                        "failureThreshold": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "Failed archive attempts in interval at which the failures alert fires."
+                        },
+                        "absenceWindow": {
+                          "type": "string",
+                          "enum": ["15m", "30m", "1h", "6h", "12h", "1d"],
+                          "description": "The stopped alert fires when no WAL file was archived in this window; must exceed CloudNativePG's archive_timeout (5min)."
+                        },
+                        "runbook": {
+                          "type": "string",
+                          "maxLength": 3000,
+                          "description": "Replaces the chart's runbook of both alerts when set."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
                     "scheduledBackup": {
                       "type": "object",
                       "properties": {

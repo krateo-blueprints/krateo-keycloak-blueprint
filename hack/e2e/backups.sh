@@ -8,7 +8,9 @@
 #   controls: a recovery with no target has A and B; the original cluster still has A and B.
 #   then THROUGH VALUES: recovery.* (target T) -> [A] on a second Cluster, main [A,B]; serve recovery / main repoints the Keycloak CR;
 #   promotion of the restored Cluster; helm uninstall keeps both Clusters and their PVCs.
-#   finally one arm where the object-store credentials come ONLY through an ExternalSecret (ESO, kubernetes provider).
+#   finally one arm where the object-store credentials come ONLY through an ExternalSecret (ESO, kubernetes provider),
+#   and the arm "archiving breaks" (hack/e2e/archiving-alert.sh): the archiving Alerts against the real Alert CRD and a real ClickHouse over
+#   the logs of a healthy, a credential-broken and a restored archiving window.
 # The Keycloak server itself is not started (only the operator's CRDs are applied): the proof is about the database.
 #
 #   hack/e2e/backups.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
@@ -399,6 +401,9 @@ hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values --set $RC.clusterName=k
 waitfor 180 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored2 --timeout=5s && pass "[existing] second restored Cluster Ready" || { kc -n $XN get cluster,pods; fail "[existing] second restored Cluster not Ready"; }
 R=$(xrows keycloak-db-restored2 2>/dev/null); echo "EVIDENCE [existing] rows after the Backup object was deleted: [$R]"
 [ "$R" = "A,B,C" ] && pass "[existing] deleting the Backup object did not touch the stored base backup (restore still works)" || fail "[existing] rows after deleting the Backup object are [$R]"
+
+source "$ROOT/hack/e2e/archiving-alert.sh"
+arm_archiving_alert
 
 echo; echo "RESULT fails=$FAILS $(now)"
 exit "$FAILS"
