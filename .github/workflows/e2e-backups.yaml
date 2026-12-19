@@ -10,6 +10,8 @@ on:
     paths:
       - "helm/keycloak/**"
       - "hack/e2e/backups.sh"
+      - "hack/e2e/backups-copy.sh"
+      - "hack/e2e/s3tool.py"
       - "hack/e2e/lib.sh"
       - ".github/workflows/e2e-backups.yaml"
   workflow_dispatch:
@@ -54,7 +56,7 @@ jobs:
           {
             echo '### Object-store backups and point-in-time recovery (${{ matrix.leg }}, CNPG chart ${{ matrix.cnpg_chart }})'
             echo '```'
-            grep -hE '^PASS |^FAIL |^EVIDENCE |^NOTE |^LOCKLOG |^RESULT ' "${RUNNER_TEMP}/e2e-backups.log" 2>/dev/null || echo "no log"
+            grep -hE '^PASS |^FAIL |^EVIDENCE |^NOTE |^RECORD |^LOCKLOG |^RESULT ' "${RUNNER_TEMP}/e2e-backups.log" 2>/dev/null || echo "no log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

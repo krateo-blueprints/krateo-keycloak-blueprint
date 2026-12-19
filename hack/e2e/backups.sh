@@ -8,7 +8,8 @@
 #   controls: a recovery with no target has A and B; the original cluster still has A and B.
 #   then THROUGH VALUES: recovery.* (target T) -> [A] on a second Cluster, main [A,B]; serve recovery / main repoints the Keycloak CR;
 #   promotion of the restored Cluster; helm uninstall keeps both Clusters and their PVCs.
-#   finally one arm where the object-store credentials come ONLY through an ExternalSecret (ESO, kubernetes provider).
+#   finally one arm where the object-store credentials come ONLY through an ExternalSecret (ESO, kubernetes provider),
+#   then hack/e2e/backups-copy.sh: moving the destination on a live cluster and restoring from a copy in another bucket.
 # The Keycloak server itself is not started (only the operator's CRDs are applied): the proof is about the database.
 #
 #   hack/e2e/backups.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
@@ -582,6 +583,9 @@ BAD=$(grep -c -i -E 'AccessDenied|[( ]403[) ,:]|Forbidden|ObjectLock|Object Lock
 echo "EVIDENCE [lock] sidecar and plugin log lines matching AccessDenied|403|Forbidden|Object Lock: $BAD"
 [ "$BAD" = 0 ] && pass "[lock] no AccessDenied/403 in the sidecar or plugin logs" || { grep -i -E 'AccessDenied|[( ]403[) ,:]|Forbidden|ObjectLock|Object Lock' "$SC" | head -10 | cut -c1-300 | sed 's/^/LOCKLOG /'; fail "[lock] the sidecar or plugin logged an access error against the locked bucket"; }
 fi
+
+# B1 move the destination on a live cluster, B2 restore from a copy in another bucket (recovery.source.store)
+. "$ROOT/hack/e2e/backups-copy.sh"
 
 echo; echo "RESULT fails=$FAILS $(now)"
 exit "$FAILS"
