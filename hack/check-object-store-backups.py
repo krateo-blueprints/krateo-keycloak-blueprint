@@ -5,7 +5,7 @@
    identical to the render with the whole `objectStore`, `recovery` and `serve` keys ABSENT from values (what an
    upgrade with --reuse-values from an older release gives). Also with recovery.* set but not enabled.
    POSITIVE CONTROL: the enabled render differs from the absent-keys render.
-2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.7.0) every render with
+2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.9.0) every render with
    externalSecret off is byte-identical: the default, objectStore enabled (s3), with recovery, with the checksum and
    addressing passthroughs. POSITIVE CONTROLS: a render with one value changed differs from the release's, and an
    ExternalSecret render differs from it.
@@ -100,7 +100,7 @@ def expect_fail(chart, label, needle, *args, api=True):
 
 
 work = Path(tempfile.mkdtemp(prefix="osbk-"))
-tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.7.0"
+tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.9.0"
 try:
     chart = stamped("helm/keycloak", str(work / "head"))
     absent = keys_absent(work, chart)
@@ -232,6 +232,36 @@ try:
     expect_fail(chart, "recovery: two targets", "at most one of time, lsn, name", *S3, *REC, "--set", R + "target.time=2026-01-01T12:00:00Z", "--set", R + "target.lsn=0/3000000")
     expect_fail(chart, "recovery: no imageName", "recovery.imageName is required", *S3, "--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored")
     expect_fail(chart, "recovery: no imageName, the message says how to fill it", "kubectl get cluster keycloak-db -o jsonpath", *S3, "--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored")
+    # on-demand base backups
+    rc, odt, err = render(chart, *S3, "--set", P + "onDemandBackups={after-enable,pre-upgrade}")
+    if rc:
+        errors.append(f"onDemandBackups did not render: {err[:200]}")
+    else:
+        bks = [d for d in docs(odt) if d.get("kind") == "Backup"]
+        names = sorted(b["metadata"]["name"] for b in bks)
+        if names != ["keycloak-db-after-enable", "keycloak-db-pre-upgrade"]:
+            errors.append(f"onDemandBackups rendered Backups {names}")
+        for b in bks:
+            s = b["spec"]
+            if s.get("method") != "plugin" or s.get("cluster") != {"name": "keycloak-db"} or s.get("pluginConfiguration") != {"name": "barman-cloud.cloudnative-pg.io"} or set(s) != {"method", "cluster", "pluginConfiguration"}:
+                errors.append(f"on-demand Backup spec wrong: {s}")
+            if b["metadata"].get("annotations") != KEEP:
+                errors.append("an on-demand Backup must carry helm.sh/resource-policy: keep")
+        sbs = find(docs(odt), "ScheduledBackup")
+        if sbs["spec"] != sb["spec"]:
+            errors.append("the ScheduledBackup changed when onDemandBackups was set")
+        if [d for d in docs(enabled) if d.get("kind") == "Backup"]:
+            errors.append("a Backup is rendered with onDemandBackups empty")
+    expect_fail(chart, "onDemandBackups without objectStore", "onDemandBackups needs db.cloudnativepg.backup.objectStore.enabled", "--set", P + "onDemandBackups={x}", api=False)
+    # the schema refuses first; --skip-schema-validation reaches the template's own checks
+    SK = "--skip-schema-validation"
+    expect_fail(chart, "onDemandBackups: duplicate (schema)", "are equal", *S3, "--set", P + "onDemandBackups={x,x}")
+    expect_fail(chart, "onDemandBackups: duplicate (template)", "lists \"x\" twice", *S3, "--set", P + "onDemandBackups={x,x}", SK)
+    expect_fail(chart, "onDemandBackups: not a DNS label (schema)", "does not match pattern", *S3, "--set", P + "onDemandBackups={Bad_Name}")
+    expect_fail(chart, "onDemandBackups: not a DNS label (template)", "is not a DNS label", *S3, "--set", P + "onDemandBackups={Bad_Name}", SK)
+    expect_fail(chart, "onDemandBackups: empty name (template)", "is not a DNS label", *S3, "--set", P + "onDemandBackups={\"\"}", SK)
+    expect_fail(chart, "onDemandBackups: name too long (template)", "longer than 63", *S3, "--set", P + "onDemandBackups={" + "a" * 55 + "}", SK)
+    expect_fail(chart, "onDemandBackups: name too long (schema)", "maxLength", *S3, "--set", P + "onDemandBackups={" + "a" * 64 + "}")
     expect_fail(chart, "recovery: no source", "needs a source", *REC)
     expect_fail(chart, "recovery: archive collides with the source", "is the source's serverName", *S3, *REC, "--set", R + "archive.enabled=true", "--set", R + "archive.serverName=keycloak-db")
     expect_fail(chart, "recovery: archive collides with the main", "main cluster's archive folder", *S3, *REC, "--set", R + "archive.enabled=true", "--set", R + "source.serverName=other", "--set", R + "archive.serverName=keycloak-db")

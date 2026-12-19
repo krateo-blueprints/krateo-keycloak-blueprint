@@ -203,6 +203,44 @@ side of it: after an uninstall the kept objects remain, and installing again und
 adopted first. Do not `kubectl delete` the main Cluster while the chart still renders it: the next upgrade recreates it
 empty.
 
+### Backups on demand, and enabling on an existing cluster
+
+`db.cloudnativepg.backup.objectStore.onDemandBackups` is a list of names. Each entry renders a CloudNativePG `Backup`
+named `<clusterName>-<entry>` (method `plugin`, exactly the `ScheduledBackup`'s spec) and is taken once. It is the tool for
+two cases: the base backup after enabling the object store on an **existing** cluster, and a fresh base backup right before
+an upgrade.
+
+```yaml
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        onDemandBackups:
+          - before-upgrade
+```
+
+Names are DNS labels, unique, and refused unless `objectStore.enabled`. Every `Backup` carries
+`helm.sh/resource-policy: keep`, so removing an entry deletes no object. A `Backup` is a request and its record: the barman-cloud plugin's documentation manages the stored base backups and WAL
+through the `ObjectStore`'s `retentionPolicy` and does not say that deleting a `Backup` object removes stored data; the CI
+job restores from the store after deleting the `Backup` to verify that on the test stack. To take another one, add another name.
+
+**Enabling the object store on an existing Cluster.** `scheduledBackup.immediate: true` (the default) is right for a fresh
+install, where the Cluster is created with the plugin. On an existing Cluster the `ScheduledBackup`'s immediate `Backup`
+fires when the `ScheduledBackup` is created, before the operator has recreated the instance pod with the plugin sidecar
+(minutes later); it can fail with `requested plugin is not available: barman-cloud.cloudnative-pg.io` and leaves
+`LastBackupSucceeded=False`, and there is then no base backup until the next scheduled one. CloudNativePG has no
+`ScheduledBackup` field that waits for the plugin (its spec is suspend, immediate, schedule, cluster, backupOwnerReference,
+target, method, pluginConfiguration, online and onlineConfiguration). So:
+
+1. `helm upgrade` with `objectStore.enabled: true`. The operator recreates the instance pod (a restart).
+2. Wait for `kubectl wait --for=condition=ContinuousArchiving cluster/<clusterName> --timeout=15m`.
+3. `helm upgrade` again adding an `onDemandBackups` entry (e.g. `after-enable`), and wait for the `Backup` to be
+   `completed`. `kubectl get objectstore <clusterName>-objectstore -o jsonpath='{.status}'` then shows
+   `firstRecoverabilityPoint` and `lastSuccessfulBackupTime`; point-in-time recovery works from then on.
+
+CI (`e2e-backups`, "enable on an existing cluster") installs with the object store off, enables it, records what the
+immediate `Backup` does, and then does steps 2 and 3 and a point-in-time restore.
+
 ### Restoring to a point in time
 
 A restore is two values changes and nothing is overwritten. `db.cloudnativepg.recovery` renders a **second** Cluster next
@@ -267,8 +305,8 @@ The same, by hand without values, is a recovery `Cluster` with `bootstrap.recove
 Upgrade the `keycloak-operator` chart first (it ships the CRDs, which `helm upgrade` delivers, then the operator Deployment),
 then the `keycloak` chart, each with explicit values and never `--reuse-values`.
 
-1. **Take a fresh base backup first** (`db.cloudnativepg.backup.objectStore` enabled): a `Backup` with
-   `method: plugin`, wait for `phase: completed`, and note the time. That is the point you can return to.
+1. **Take a fresh base backup first** (`db.cloudnativepg.backup.objectStore` enabled): add an entry to
+   `db.cloudnativepg.backup.objectStore.onDemandBackups` (e.g. `pre-26-8-3`), wait for the `Backup` to be `completed`, and note the time. That is the point you can return to.
 2. **Keycloak database migrations are one-way.** The first start of a newer server migrates the schema in place
    (`migration_model`); an older server cannot run against the migrated database.
 3. **Rollback is a restore, not a downgrade.** Set `db.cloudnativepg.recovery.enabled`, `recovery.clusterName` and
@@ -276,7 +314,7 @@ then the `keycloak` chart, each with explicit values and never `--reuse-values`.
    `db.cloudnativepg.serve: recovery` together with the old `keycloak.image` (see "Restoring to a point in time").
    Changes made after that time are not in the restored database.
 
-CI proves the path: the `e2e-upgrade` job installs the released charts (0.8.0, operator 26.6.3), seeds a realm with session settings,
+CI proves the path: the `e2e-upgrade` job installs the released charts (0.9.0, operator 26.6.3), seeds a realm with session settings,
 password policy and brute-force protection, a confidential client, a group, a user and a live session, upgrades both charts from the
 working tree, and reads everything back (the realm fields identical, the user and group with the same ids, sign-in, the password policy
 still enforced, archiving and a new base backup). It then restores the pre-upgrade point (both charts back to the released ones, with the recovery values) and shows the restored database

@@ -18,9 +18,18 @@ operator image and `keycloakImage` 26.8.3). Upstream 26.8.3 adds two CRDs, `Keyc
 controllers for them (each with a ClusterRole bound by a namespaced RoleBinding, and its own `QUARKUS_OPERATOR_SDK_CONTROLLERS_*_NAMESPACES`
 env, driven here from `watchNamespaces`); the chart now renders four CRDs. The Keycloak CRD gains `schedulingGroup.podGroupName` and
 `userAnnotations`; the KeycloakRealmImport CRD gains verifiable-credential and organization-link fields. `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.1.3` (theme 0.1.3), pinned by digest. New values keys: none.
-New CI job `e2e-upgrade` (`hack/e2e/upgrade.sh`): the released 0.8.0 stack with object-store backups, seeded state and a live session, both
+New CI job `e2e-upgrade` (`hack/e2e/upgrade.sh`): the released 0.9.0 stack with object-store backups, seeded state and a live session, both
 charts upgraded from the working tree, everything read back, then the pre-upgrade point restored side by side (the rollback path).
 The shared stack setup of the kind e2e scripts moved to `hack/e2e/lib.sh` (sourced by `backups.sh` and `upgrade.sh`).
+
+## 2026-12-19 — backups: on-demand base backups; enabling on an existing cluster
+
+**keycloak**: `db.cloudnativepg.backup.objectStore.onDemandBackups` (list of names, default empty) renders one kept
+`Backup` (method plugin) per name. Found on a live cluster: enabling the object store on an EXISTING Cluster fires the
+`ScheduledBackup`'s immediate `Backup` before the operator recreates the instance pod with the plugin sidecar, so it fails
+with "requested plugin is not available" and no base backup exists until the next schedule. CloudNativePG has no
+ScheduledBackup field to wait for the plugin; the procedure (enable, wait for ContinuousArchiving, add an entry) is in the
+README and exercised by an e2e-backups arm.
 
 ## 2026-12-12 — 0.5.3: metrics-enabled always rendered for the Krateo image
 

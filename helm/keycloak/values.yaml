@@ -167,6 +167,12 @@ db:
           schedule: "0 0 2 * * *"   # CNPG six-field cron (seconds first)
           immediate: true           # take a base backup right away (PITR needs one)
           backupOwnerReference: self  # none | self | cluster
+        # Base backups requested on demand: each name renders a Backup "<clusterName>-<name>" (method plugin, same as the
+        # ScheduledBackup), taken once and kept (helm.sh/resource-policy: keep), so removing a name deletes nothing.
+        # Use it for the base backup after enabling objectStore on an EXISTING Cluster (the scheduledBackup.immediate one
+        # fires before the instance pod has the plugin sidecar and fails) and before an upgrade. Needs enabled.
+        # README: "Backups on demand". Names are DNS labels, unique.
+        onDemandBackups: []
     # Restore side by side: a SECOND Cluster, bootstrapped from the object store, next to the untouched main
     # Cluster. Enabling it never touches the main Cluster; verify the data, then switch with `serve`. Needs the
     # barman-cloud plugin (see objectStore above). Decommissioning either Cluster is an explicit kubectl delete
