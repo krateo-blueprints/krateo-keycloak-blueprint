@@ -401,5 +401,87 @@ waitfor 60 kc -n $EN wait --for=condition=ContinuousArchiving cluster.postgresql
 eso_backup() { kc -n $EN get backup -o json | jq -e '[.items[]|select(.spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
 waitfor 120 eso_backup && pass "[eso] base backup completed through the ExternalSecret credentials" || { kc -n $EN get backup -o wide; fail "[eso] no completed base backup"; }
 
+step "ENABLE ON AN EXISTING CLUSTER: install with objectStore OFF, enable later, then an on-demand base backup"
+# Reproduction of a live finding: the ScheduledBackup's immediate Backup fires when the ScheduledBackup is created, BEFORE the operator has
+# recreated the instance pod with the barman-cloud sidecar. What is observed is recorded, not asserted (it is a race).
+kc -n "$EN" delete cluster.postgresql.cnpg.io $DB --wait=true --timeout=300s >/dev/null 2>&1   # free memory; the explicit delete the README names
+XN=kc-existing
+kc create namespace $XN >/dev/null
+kc -n "$NS" get secret store-creds -o json | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.namespace,.metadata.ownerReferences,.metadata.managedFields)' | kc -n $XN apply -f - >/dev/null \
+  && pass "[existing] credential Secret store-creds copied (values not printed)" || die "[existing] copy of store-creds"
+xsql() { local c=$1; shift; kc -n $XN exec "$c-1" -c postgres -- psql -U postgres -d keycloak -v ON_ERROR_STOP=1 -At -c "$1"; }
+xrows() { xsql "$1" "select coalesce(string_agg(id, ',' order by id),'') from pitr_marker"; }
+hm install keycloak "$WK/keycloak" -n $XN --set keycloak.ingress.enabled=false > "$WK/kc-ex.log" 2>&1 \
+  && pass "[existing] keycloak chart installed with objectStore OFF" || { tail -20 "$WK/kc-ex.log"; die "[existing] keycloak chart"; }
+waitfor 120 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[existing] CNPG cluster Ready (no object store)" || { kc -n $XN get cluster,pods; die "[existing] cluster not Ready"; }
+[ "$(kc -n $XN get cluster.postgresql.cnpg.io $DB -o jsonpath='{.spec.plugins}')" = "" ] && pass "[existing] control: the Cluster has no plugins before the upgrade" || fail "[existing] the Cluster already has plugins"
+xsql $DB "create table pitr_marker(id text primary key, at timestamptz default now())" >/dev/null
+xsql $DB "insert into pitr_marker(id) values ('A'),('B')" >/dev/null
+POD0=$(kc -n $XN get pod $DB-1 -o jsonpath='{.metadata.uid}')
+hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values \
+  --set $P.enabled=true --set $P.destinationPath=s3://backups/keycloak-existing \
+  --set $P.endpointURL=http://rustfs.$NS.svc:9000 --set $P.retentionPolicy=30d \
+  --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID \
+  --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
+  --set $P.sidecar.checksumsWhenRequired=true > "$WK/kc-ex-up.log" 2>&1 \
+  && pass "[existing] helm upgrade: objectStore ON (scheduledBackup.immediate left on)" || { tail -20 "$WK/kc-ex-up.log"; die "[existing] enable upgrade"; }
+# record what the immediate Backup does until the instance pod is recreated (the operator rolls it to add the sidecar)
+SEEN=""; REPRO=no
+for i in $(seq 1 120); do
+  LINE=$(kc -n $XN get backup -o json | jq -r '[.items[]|"\(.metadata.name) phase=\(.status.phase // "-") error=\(.status.error // "-")"]|sort|join(" | ")')
+  [ "$LINE" != "$SEEN" ] && { echo "EVIDENCE [existing] $(date -u +%H:%M:%SZ) Backups: ${LINE:-none}"; SEEN=$LINE; }
+  case "$LINE" in *"requested plugin is not available"*) REPRO=yes;; esac
+  [ "$(kc -n $XN get pod $DB-1 -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$POD0" ] && [ -n "$(kc -n $XN get pod $DB-1 -o name 2>/dev/null)" ] && break
+  sleep 5
+done
+echo "EVIDENCE [existing] the instance pod was recreated: $([ "$(kc -n $XN get pod $DB-1 -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$POD0" ] && echo yes || echo not-within-10-min)"
+waitfor 120 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s || true
+waitfor 120 kc -n $XN wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[existing] ContinuousArchiving True after the instance was recreated" || { kc -n $XN get cluster $DB -o jsonpath='{.status.conditions}'; echo; fail "[existing] ContinuousArchiving not True"; }
+sleep 15
+echo "EVIDENCE [existing] Backups after the recreate: $(kc -n $XN get backup -o json | jq -r '[.items[]|"\(.metadata.name) phase=\(.status.phase // "-") error=\(.status.error // "-")"]|sort|join(" | ")')"
+echo "EVIDENCE [existing] Cluster conditions LastBackupSucceeded: $(kc -n $XN get cluster.postgresql.cnpg.io $DB -o json | jq -c '[.status.conditions[]?|select(.type=="LastBackupSucceeded")|{status,reason,message}]')"
+echo "EVIDENCE [existing] REPRODUCTION (immediate Backup failing with 'requested plugin is not available'): $REPRO (recorded, not asserted: it is a race)"
+echo "EVIDENCE [existing] ObjectStore status before an on-demand backup: $(kc -n $XN get objectstore.barmancloud.cnpg.io $STORE -o jsonpath='{.status}')"
+
+# the fix: an on-demand base backup through values, once archiving is on
+hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values --set "$P.onDemandBackups={after-enable}" > "$WK/kc-ex-od.log" 2>&1 \
+  && pass "[existing] helm upgrade: onDemandBackups=[after-enable]" || { tail -20 "$WK/kc-ex-od.log"; die "[existing] onDemandBackups upgrade"; }
+OD=$DB-after-enable
+od_done() { [ "$(kc -n $XN get backup $OD -o jsonpath='{.status.phase}' 2>/dev/null)" = completed ]; }
+waitfor 120 od_done && pass "[existing] the on-demand Backup $OD is completed" || { kc -n $XN get backup $OD -o yaml | tail -30; fail "[existing] on-demand Backup not completed"; }
+[ "$(kc -n $XN get backup $OD -o jsonpath='{.spec.method}')" = plugin ] && pass "[existing] it is method plugin" || fail "[existing] on-demand Backup method is not plugin"
+[ "$(kc -n $XN get backup $OD -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}')" = keep ] && pass "[existing] it carries helm.sh/resource-policy: keep" || fail "[existing] no keep annotation on the on-demand Backup"
+rec_window() { kc -n $XN get objectstore.barmancloud.cnpg.io $STORE -o json | jq -e --arg s $DB '.status.serverRecoveryWindow[$s] | (.firstRecoverabilityPoint // "") != "" and (.lastSuccessfulBackupTime // "") != ""'; }
+waitfor 60 rec_window && pass "[existing] ObjectStore status: firstRecoverabilityPoint and lastSuccessfulBackupTime are set" || { fail "[existing] ObjectStore status has no recovery window"; }
+echo "EVIDENCE [existing] ObjectStore status after the on-demand backup: $(kc -n $XN get objectstore.barmancloud.cnpg.io $STORE -o jsonpath='{.status}')"
+echo "EVIDENCE [existing] Cluster LastBackupSucceeded now: $(kc -n $XN get cluster.postgresql.cnpg.io $DB -o json | jq -c '[.status.conditions[]?|select(.type=="LastBackupSucceeded")|{status,reason}]')"
+
+# point-in-time restore from that base backup, through values
+xsql $DB "insert into pitr_marker(id) values ('C')" >/dev/null
+sleep 3
+XT=$(xsql $DB "select to_char(now() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')")
+sleep 3
+xsql $DB "insert into pitr_marker(id) values ('D')" >/dev/null
+XW=$(xsql $DB "select pg_walfile_name(pg_current_wal_lsn())")
+xsql $DB "select pg_switch_wal()" >/dev/null
+x_archived() { local last; last=$(xsql $DB "select coalesce(last_archived_wal,'') from pg_stat_archiver"); [[ "$last" > "$XW" || "$last" == "$XW" ]]; }
+waitfor 60 x_archived && pass "[existing] WAL segment $XW (holding row D) archived" || die "[existing] WAL not archived"
+XIMG=$(kc -n $XN get cluster.postgresql.cnpg.io $DB -o jsonpath='{.status.image}')
+echo "EVIDENCE [existing] recovery target $XT, recovery.imageName $XIMG"
+hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored --set $RC.imageName="$XIMG" --set $RC.target.time="$XT" > "$WK/kc-ex-rec.log" 2>&1 \
+  && pass "[existing] helm upgrade: recovery to $XT" || { tail -20 "$WK/kc-ex-rec.log"; die "[existing] recovery upgrade"; }
+waitfor 180 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "[existing] restored Cluster Ready" || { kc -n $XN get cluster,pods; die "[existing] restored Cluster not Ready"; }
+R=$(xrows keycloak-db-restored); echo "EVIDENCE [existing] PITR rows (target $XT): [$R]"
+[ "$R" = "A,B,C" ] && pass "[existing] PITR from the on-demand base backup: A,B (before the backup) and C present, D absent" || fail "[existing] PITR rows are [$R], expected [A,B,C]"
+
+# a Backup object is a request, not the data: deleting it must not make the store unrestorable
+kc -n $XN delete backup $OD >/dev/null && pass "[existing] deleted the Backup object $OD explicitly"
+kc -n $XN delete cluster.postgresql.cnpg.io keycloak-db-restored --wait=true --timeout=300s >/dev/null 2>&1
+hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values --set $RC.clusterName=keycloak-db-restored2 > "$WK/kc-ex-rec2.log" 2>&1 \
+  && pass "[existing] helm upgrade: recovery again, under a new name, after the Backup object was deleted" || { tail -20 "$WK/kc-ex-rec2.log"; fail "[existing] second recovery upgrade"; }
+waitfor 180 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored2 --timeout=5s && pass "[existing] second restored Cluster Ready" || { kc -n $XN get cluster,pods; fail "[existing] second restored Cluster not Ready"; }
+R=$(xrows keycloak-db-restored2 2>/dev/null); echo "EVIDENCE [existing] rows after the Backup object was deleted: [$R]"
+[ "$R" = "A,B,C" ] && pass "[existing] deleting the Backup object did not touch the stored base backup (restore still works)" || fail "[existing] rows after deleting the Backup object are [$R]"
+
 echo; echo "RESULT fails=$FAILS $(now)"
 exit "$FAILS"

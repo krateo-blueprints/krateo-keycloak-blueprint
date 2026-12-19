@@ -347,6 +347,16 @@
                       },
                       "additionalProperties": false
                     },
+                    "onDemandBackups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                        "maxLength": 63
+                      },
+                      "uniqueItems": true,
+                      "description": "Names of base backups to request once; each renders a Backup <clusterName>-<name> (method plugin), kept on removal."
+                    },
                     "scheduledBackup": {
                       "type": "object",
                       "properties": {
