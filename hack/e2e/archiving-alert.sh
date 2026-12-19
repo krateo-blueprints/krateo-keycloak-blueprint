@@ -68,12 +68,31 @@ arm_archiving_alert() {
   kc create namespace $AN >/dev/null
   kc -n "$NS" get secret store-creds -o json | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.namespace,.metadata.ownerReferences,.metadata.managedFields)' | kc -n $AN apply -f - >/dev/null \
     && pass "[alert] credential Secret store-creds copied (values not printed)" || die "[alert] copy of store-creds"
-  local VALS=(--set keycloak.ingress.enabled=false
-    --set $P.enabled=true --set $P.destinationPath=s3://backups/keycloak-alert --set $P.endpointURL=http://rustfs.$NS.svc:9000
-    --set $P.sidecar.checksumsWhenRequired=true
-    --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID
-    --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY
-    --set $P.alerts.enabled=true)
+  # explicit values file (never --reuse-values): the whole arm configuration, one file for the dry-run and the install
+  cat > "$WK/alert-values.yaml" <<YAML
+keycloak:
+  ingress:
+    enabled: false
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        enabled: true
+        destinationPath: s3://backups/keycloak-alert
+        endpointURL: http://rustfs.$NS.svc:9000
+        sidecar:
+          checksumsWhenRequired: true
+        s3:
+          accessKeyId:
+            name: store-creds
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: store-creds
+            key: ACCESS_SECRET_KEY
+        alerts:
+          enabled: true
+YAML
+  local VALS=(-f "$WK/alert-values.yaml")
 
   # server-side dry-run of the rendered Alerts against the real CRD, before anything is installed; a mutated Alert is refused
   helm template keycloak "$WK/keycloak" -n $AN "${VALS[@]}" --api-versions barmancloud.cnpg.io/v1/ObjectStore --show-only templates/alert-archiving.yaml > "$WK/alerts.yaml" 2> "$WK/alerts.err" \
