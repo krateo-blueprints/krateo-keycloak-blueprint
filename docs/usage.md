@@ -16,15 +16,15 @@ cluster-scoped and installed once.
 
 ### Keycloak Operator
 
-This repo's `keycloak-operator` chart vendors the upstream operator (keycloak-k8s-resources 26.6.3,
-see `helm/keycloak-operator/VENDOR.md`) with its two CRDs:
+This repo's `keycloak-operator` chart vendors the upstream operator (keycloak-k8s-resources 26.8.3,
+see `helm/keycloak-operator/VENDOR.md`) with its four CRDs:
 
 ```console
 $ helm install keycloak-operator oci://ghcr.io/krateo-blueprints/charts/keycloak-operator \
     --version X.Y.Z -n keycloak-system --create-namespace --set watchNamespaces=keycloak-system
 ```
 
-Since 0.3.0 the CRDs (`keycloaks.k8s.keycloak.org`, `keycloakrealmimports.k8s.keycloak.org`) are
+Since 0.3.0 the CRDs (`keycloaks`, `keycloakrealmimports`, `keycloakoidcclients`, `keycloaksamlclients`, all `.k8s.keycloak.org`) are
 rendered from `templates/`, so `helm upgrade` delivers their changes when the operator is bumped (Helm
 never upgrades a chart's `crds/` directory), and they carry `helm.sh/resource-policy: keep`: uninstalling
 the chart leaves them, and every Keycloak in the cluster, in place.

@@ -11,6 +11,17 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — Keycloak 26.8.3: operator, CRDs and an upgrade e2e (security)
+
+Keycloak 26.6.3 carries GHSA-4gv3-mc9p-5wqc (critical). `helm/keycloak-operator` re-vendors keycloak-k8s-resources 26.8.3 (appVersion,
+operator image and `keycloakImage` 26.8.3). Upstream 26.8.3 adds two CRDs, `KeycloakOIDCClient` and `KeycloakSAMLClient`, and the
+controllers for them (each with a ClusterRole bound by a namespaced RoleBinding, and its own `QUARKUS_OPERATOR_SDK_CONTROLLERS_*_NAMESPACES`
+env, driven here from `watchNamespaces`); the chart now renders four CRDs. The Keycloak CRD gains `schedulingGroup.podGroupName` and
+`userAnnotations`; the KeycloakRealmImport CRD gains verifiable-credential and organization-link fields. New values keys: none.
+New CI job `e2e-upgrade` (`hack/e2e/upgrade.sh`): the released 0.7.0 stack with object-store backups, seeded state and a live session, both
+charts upgraded from the working tree, everything read back, then the pre-upgrade point restored side by side (the rollback path).
+The shared stack setup of the kind e2e scripts moved to `hack/e2e/lib.sh` (sourced by `backups.sh` and `upgrade.sh`).
+
 ## 2026-12-12 — 0.5.3: metrics-enabled always rendered for the Krateo image
 
 The chart appended `metrics-enabled: "true"` to `spec.additionalOptions` only on an unoptimized start. With the default

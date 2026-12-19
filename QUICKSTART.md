@@ -47,10 +47,12 @@ kubectl create namespace krateo-system
 ## 1. Install the operators (one-time, cluster-wide)
 
 ```bash
-# --- Keycloak Operator 26.6.3 ---
-VER=26.6.3
+# --- Keycloak Operator 26.8.3 ---
+VER=26.8.3
 kubectl apply -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/keycloaks.k8s.keycloak.org-v1.yml
 kubectl apply -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/keycloakrealmimports.k8s.keycloak.org-v1.yml
+kubectl apply -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/keycloakoidcclients.k8s.keycloak.org-v1.yml
+kubectl apply -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/keycloaksamlclients.k8s.keycloak.org-v1.yml
 kubectl apply -n keycloak-system -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/kubernetes.yml
 
 # --- CloudNativePG 1.29.1 (the default db.provider) ---

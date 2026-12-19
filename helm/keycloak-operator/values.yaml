@@ -12,12 +12,12 @@ watchNamespaces: krateo-system
 # Operator container image. Override to mirror into a private registry if needed.
 image:
   repository: quay.io/keycloak/keycloak-operator
-  tag: "26.6.3"
+  tag: "26.8.3"
   pullPolicy: Always
 
 # Keycloak server image the operator deploys for Keycloak CRs
 # (upstream RELATED_IMAGE_KEYCLOAK).
-keycloakImage: quay.io/keycloak/keycloak:26.6.3
+keycloakImage: quay.io/keycloak/keycloak:26.8.3
 
 # Operator container startup probe.
 # Relaxation for constrained nodes: bump failureThreshold (upstream ships 3).

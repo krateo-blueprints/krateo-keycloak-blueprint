@@ -1,0 +1,61 @@
+name: e2e-upgrade
+
+# Kind end-to-end of a Keycloak UPGRADE (hack/e2e/upgrade.sh): the RELEASED blueprint charts (0.7.0, operator 26.6.3) are installed
+# with CloudNativePG, cert-manager, the barman-cloud plugin and RustFS, state is seeded, then both charts of the working tree are
+# helm-upgraded over it and the data, the policy, the sessions and the backups are read back; then the pre-upgrade point is restored
+# side by side (the documented rollback). Its own workflow: a different stack and time budget from e2e and e2e-backups.
+# No secrets: the store and every credential live and die inside the kind cluster.
+on:
+  pull_request:
+    paths:
+      - "helm/**"
+      - "hack/e2e/upgrade.sh"
+      - "hack/e2e/lib.sh"
+      - ".github/workflows/e2e-upgrade.yaml"
+  workflow_dispatch:
+    inputs:
+      target_image:
+        description: "Server image to upgrade to (tag@digest). Empty = the working tree chart's keycloak.image"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      # Installs the kind binary only; the script creates its own cluster with an explicit kubeconfig.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: End-to-end (released stack, seed, upgrade, read back, rollback)
+        timeout-minutes: 45
+        env:
+          OUT: ${{ runner.temp }}/out
+          TARGET_IMAGE: ${{ inputs.target_image }}
+        run: hack/e2e/upgrade.sh 2>&1 | tee "${RUNNER_TEMP}/e2e-upgrade.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary (verdicts and row evidence only)
+        if: always()
+        run: |
+          {
+            echo '### Keycloak upgrade end-to-end (released 0.7.0 -> working tree)'
+            echo '```'
+            grep -hE '^PASS |^FAIL |^CHECK |^EVIDENCE |^NOTE |^SUMMARY ' "${RUNNER_TEMP}/e2e-upgrade.log" 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-upgrade
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
