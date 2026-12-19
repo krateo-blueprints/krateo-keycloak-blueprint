@@ -386,6 +386,11 @@
                   "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
                   "description": "Name of the recovery Cluster. Required when enabled; must differ from clusterName."
                 },
+                "imageName": {
+                  "type": "string",
+                  "pattern": "^[^\\s]*$",
+                  "description": "PostgreSQL image of the recovery Cluster; required when recovery.enabled. A physical restore cannot cross a PostgreSQL major and the operator's default image for new clusters may be a newer major, so set the source's image (kubectl get cluster <main> -o jsonpath='{.status.image}')."
+                },
                 "source": {
                   "type": "object",
                   "properties": {

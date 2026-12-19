@@ -215,20 +215,27 @@ selects which Cluster Keycloak connects to.
        recovery:
          enabled: true
          clusterName: keycloak-db-restored     # required; must differ from clusterName
+         imageName: ghcr.io/cloudnative-pg/postgresql:18.6-system-trixie   # required: the SOURCE Cluster's image, see below
          target:
            time: "2026-01-01T12:00:00+00:00"   # UTC RFC 3339; or lsn, or name; none = latest archived WAL
          # source.objectStore defaults to this chart's own ObjectStore, source.serverName to clusterName
    ```
 
    The target must lie after the first completed base backup and before the last archived WAL. The recovery Cluster is
-   sized like the main one (`instances`, `storage`, `imageName`) and does **not** archive.
+   sized like the main one (`instances`, `storage`) and does **not** archive.
+
+   **`recovery.imageName` is required and the render refuses without it.** A physical restore cannot cross a PostgreSQL
+   major version, and the operator's default image for *new* clusters may be a newer major than the source's:
+   CloudNativePG 1.31 defaults new clusters to PostgreSQL 19, while a cluster created earlier keeps the 18 image it was
+   created with. A recovery Cluster left to the default would start on 19 against an 18 backup. Read the source's image
+   from the live Cluster and use it as is: `kubectl get cluster keycloak-db -o jsonpath='{.status.image}'`.
 2. **Verify** the data on it before anything points at it:
    `kubectl wait --for=condition=Ready cluster/keycloak-db-restored --timeout=10m`, then
    `kubectl exec keycloak-db-restored-1 -c postgres -- psql -U postgres -d keycloak`. Keycloak still uses the main one.
 3. **Switch**: `db.cloudnativepg.serve: recovery` points the `Keycloak` CR's database host and Secret at
    `keycloak-db-restored-rw` and `keycloak-db-restored-app`. It is refused unless `recovery.enabled`. Scale Keycloak down
    (`keycloak.instances`) in the same change if no writes may reach the old database meanwhile.
-4. **Roll back**: `serve: main`. Both Clusters stay; nothing is deleted.
+4. **Roll back**: `serve: main`. Both Clusters stay; nothing is deleted, and `recovery.*` (including `imageName`) stays in the values.
 
 `recovery.archive.enabled: true` makes the recovery Cluster archive WAL to this chart's ObjectStore under its **own**
 `serverName` (default its clusterName). The render refuses the source's serverName (the Cluster would write into the
@@ -241,10 +248,17 @@ the old main drops out of the manifest and is kept, to be removed later with `ku
 (the Cluster stays Ready with its data, Keycloak serves it, and it takes its own base backup); the old archive stays in
 the bucket under the old serverName.
 
+**Pin the main Cluster's image in production.** Set `db.cloudnativepg.imageName` to the live
+`kubectl get cluster <clusterName> -o jsonpath='{.status.image}'`. The operator stores its default image in an existing
+Cluster when it is created, so an in-place operator upgrade does not change it, and pinning the same string is a no-op
+(measured in CI: no restart, no image change); but a Cluster created later, a reinstall, or a recovery without an explicit
+image starts on whatever the operator's default is at that time. The chart does not default `imageName` for the main
+Cluster: a new default could trigger a major upgrade on installs created under older operators.
+
 The same, by hand without values, is a recovery `Cluster` with `bootstrap.recovery.source` pointing at an
 `externalClusters` entry whose plugin parameters are `barmanObjectName: <clusterName>-objectstore` and
-`serverName: <the source's serverName>`, plus `recoveryTarget.targetTime`; the CI job `e2e-backups` does that too and
-asserts the rows.
+`serverName: <the source's serverName>`, plus `recoveryTarget.targetTime`, and an explicit `spec.imageName` (the source's image, as above); the CI job
+`e2e-backups` does that too and asserts the rows.
 
 ## Examples
 
