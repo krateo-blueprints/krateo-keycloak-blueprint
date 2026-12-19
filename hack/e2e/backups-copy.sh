@@ -263,7 +263,8 @@ ctl() { # <bucket> <cluster> <pattern the failure must show>
   local logs; logs=$( { kc -n $MN logs -l "cnpg.io/cluster=$name" --all-containers --tail=300 2>&1; kc -n $MN logs -l "cnpg.io/cluster=$name" --all-containers --previous --tail=300 2>&1
                        kc -n cnpg-system logs deploy/plugin-barman-cloud --since-time="$CTL_TS" 2>&1; } | cut -c1-400)
   echo "$logs" | grep -iE "$pat" | head -3 | sed "s/^/RECORD control $name failure: /"
-  echo "$logs" | grep -qiE "$pat" && pass "[control] $name: the failure names the cause ($pat)" || fail "[control] $name: no log line matches '$pat'"
+  if echo "$logs" | grep -qiE "$pat"; then pass "[control] $name: the failure names the cause ($pat)"
+  else fail "[control] $name: no log line matches '$pat'"; echo "$logs" | grep -v '^$' | tail -25 | sed "s/^/RECORD control $name log tail: /"; fi
   kc -n $MN get pods -l "cnpg.io/cluster=$name" --no-headers 2>&1 | sed "s/^/RECORD control $name pods: /"
   kc -n $MN delete cluster.postgresql.cnpg.io $name --wait=true --timeout=300s >/dev/null 2>&1
 }
