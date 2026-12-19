@@ -300,6 +300,21 @@ The same, by hand without values, is a recovery `Cluster` with `bootstrap.recove
 `serverName: <the source's serverName>`, plus `recoveryTarget.targetTime`, and an explicit `spec.imageName` (the source's image, as above); the CI job
 `e2e-backups` does that too and asserts the rows.
 
+### Moving the destination of a live cluster
+
+Changing `db.cloudnativepg.backup.objectStore.destinationPath` (and, if needed, the credentials) on a running Cluster is a
+`helm upgrade -f <values>` and nothing else. Measured by the CI job `e2e-backups` on both CloudNativePG legs (1.30.1 and 1.31.0,
+plugin v0.16.0, an empty destination bucket that already exists): the ObjectStore is updated in place; the instance pod is NOT
+recreated (same uid, zero restarts, same containers) and `ContinuousArchiving` stays `True` throughout; the archiver reports no
+failure (`pg_stat_archiver.failed_count` 0) and the sidecar logs no error or "expected empty archive" check after the change (the
+empty-archive check runs only for the first archive of a Cluster); the next WAL segments land in the new bucket and nothing new
+is written to the old one; a base backup requested afterwards (`onDemandBackups`) completes in the new bucket and the
+ObjectStore's recovery window restarts from it.
+
+What it means: the old bucket keeps its backups and WAL but is no longer part of the recovery window. Point-in-time recovery is
+possible only from the new bucket's first base backup onwards, so request one right after the move (`onDemandBackups`, README
+"Backups on demand"). To restore something older, point a recovery at the old bucket with `recovery.source.store` below.
+
 ### Restoring from a copy in another bucket
 
 Archiving writes to one bucket (the staging bucket, `db.cloudnativepg.backup.objectStore`). Some operators copy only
