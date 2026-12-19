@@ -36,9 +36,11 @@ Install the prerequisite operators once, cluster-wide:
 
 ```bash
 # Keycloak Operator (any keycloak-k8s-resources tag; matches operator.version)
-VER=26.6.3
+VER=26.8.3
 kubectl apply -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/keycloaks.k8s.keycloak.org-v1.yml
 kubectl apply -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/keycloakrealmimports.k8s.keycloak.org-v1.yml
+kubectl apply -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/keycloakoidcclients.k8s.keycloak.org-v1.yml
+kubectl apply -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/keycloaksamlclients.k8s.keycloak.org-v1.yml
 kubectl apply -n keycloak-system -f https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/$VER/kubernetes/kubernetes.yml
 
 # CloudNativePG (default db.provider)
@@ -297,6 +299,27 @@ The same, by hand without values, is a recovery `Cluster` with `bootstrap.recove
 `externalClusters` entry whose plugin parameters are `barmanObjectName: <clusterName>-objectstore` and
 `serverName: <the source's serverName>`, plus `recoveryTarget.targetTime`, and an explicit `spec.imageName` (the source's image, as above); the CI job
 `e2e-backups` does that too and asserts the rows.
+
+## Upgrading Keycloak (operator and server)
+
+Upgrade the `keycloak-operator` chart first (it ships the CRDs, which `helm upgrade` delivers, then the operator Deployment),
+then the `keycloak` chart, each with explicit values and never `--reuse-values`.
+
+1. **Take a fresh base backup first** (`db.cloudnativepg.backup.objectStore` enabled): add an entry to
+   `db.cloudnativepg.backup.objectStore.onDemandBackups` (e.g. `pre-26-8-3`), wait for the `Backup` to be `completed`, and note the time. That is the point you can return to.
+2. **Keycloak database migrations are one-way.** The first start of a newer server migrates the schema in place
+   (`migration_model`); an older server cannot run against the migrated database.
+3. **Rollback is a restore, not a downgrade.** Set `db.cloudnativepg.recovery.enabled`, `recovery.clusterName` and
+   `recovery.target.time` (a time before the upgrade, after the backup) and `recovery.imageName` (the main Cluster's `status.image`, read before the upgrade), wait for the restored Cluster, then
+   `db.cloudnativepg.serve: recovery` together with the old `keycloak.image` (see "Restoring to a point in time").
+   Changes made after that time are not in the restored database.
+
+CI proves the path: the `e2e-upgrade` job installs the released charts (0.9.0, operator 26.6.3), seeds a realm with session settings,
+password policy and brute-force protection, a confidential client, a group, a user and a live session, upgrades both charts from the
+working tree, and reads everything back (the realm fields identical, the user and group with the same ids, sign-in, the password policy
+still enforced, archiving and a new base backup). It then restores the pre-upgrade point (both charts back to the released ones, with the recovery values) and shows the restored database
+carries the old `migration_model`, and serves it with the old image. Whether a refresh token from before the upgrade still works is
+reported by the job, not asserted.
 
 ## Examples
 
