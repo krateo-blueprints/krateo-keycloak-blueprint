@@ -125,6 +125,12 @@ db:
             name: ""
             key: ""
           gkeEnvironment: false            # use the GKE workload identity instead of a key
+        # Sidecar setting for stores that reject boto3's default request checksums (the plugin's sidecar ships
+        # boto3 1.43, which sends them; Google Cloud Storage's S3 interoperability endpoint is the known case).
+        # true renders instanceSidecarConfiguration.env AWS_REQUEST_CHECKSUM_CALCULATION and
+        # AWS_RESPONSE_CHECKSUM_VALIDATION = when_required, the plugin's documented workaround.
+        sidecar:
+          checksumsWhenRequired: false
         wal:
           compression: ""       # "", bzip2, gzip, lz4, snappy, xz, zstd
           maxParallel: 0        # 0 = the plugin default

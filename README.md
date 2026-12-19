@@ -127,6 +127,26 @@ It renders an `ObjectStore` named `<clusterName>-objectstore`, the Cluster's `sp
 defaults to the cluster name). The retention policy is a recovery window: the plugin deletes backups and WAL older than
 it, after the next base backup completes.
 
+**Google Cloud Storage through its S3 interoperability endpoint.** Use the `s3` credential kind with HMAC keys
+(a service account's access key and secret, stored in a Secret you create) and the GCS endpoint:
+
+```yaml
+        destinationPath: s3://example-bucket/keycloak
+        endpointURL: https://storage.googleapis.com
+        sidecar:
+          checksumsWhenRequired: true
+```
+
+The plugin's sidecar image (v0.16.0) pins **barman 3.20.1 with boto3 1.43.126** (`containers/sidecar-requirements.txt`
+in the plugin repository). boto3 >= 1.36 sends default request checksums and validates response checksums, which some
+non-AWS S3 endpoints reject. The plugin documents the workaround in its Object Store Providers page: the
+`ObjectStore`'s `instanceSidecarConfiguration.env` (a first-class field of the CRD) set to
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`.
+`sidecar.checksumsWhenRequired: true` renders exactly those two variables. It is off by default (the ObjectStore is then
+unchanged); CI enables it against the in-cluster store and checks the variables reach the sidecar, but CI cannot reach
+GCS, so whether GCS needs it, and that the rest of the path works there, is not verified by CI. The native `google`
+credential kind (a `gs://` path) is the alternative and does not use boto3.
+
 **Relation to volume snapshots.** `backup.volumeSnapshot.className` is a separate, independent path (CSI snapshots of
 the PVC). Both can be enabled; they do not share state. Only the object store gives point-in-time recovery, because it
 holds the WAL stream.

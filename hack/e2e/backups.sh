@@ -161,8 +161,11 @@ hm install keycloak "$WK/keycloak" -n "$NS" --set keycloak.ingress.enabled=false
   --set $P.enabled=true --set $P.destinationPath=s3://backups/keycloak \
   --set $P.endpointURL=http://rustfs.$NS.svc:9000 --set $P.retentionPolicy=30d \
   --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID \
+  --set $P.sidecar.checksumsWhenRequired=true \
   --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
   > "$WK/kc.log" 2>&1 && pass "keycloak chart installed (objectStore enabled)" || { tail -20 "$WK/kc.log"; die "keycloak chart"; }
+# the checksum env must reach the plugin sidecar in the instance pod (documented workaround for stores that reject boto3 checksums)
+sidecar_env() { kc -n "$NS" get pod $DB-1 -o json | jq -e '[.spec.containers[].env[]?|select(.name=="AWS_REQUEST_CHECKSUM_CALCULATION" and .value=="when_required")]|length>0'; }
 for k in objectstore/$STORE scheduledbackup/$STORE; do kc -n "$NS" get "$k" >/dev/null 2>&1 && pass "rendered $k" || fail "missing $k"; done
 
 step "Cluster Ready, WAL archiving OK, base backup"
@@ -174,6 +177,8 @@ else
 fi
 backup_done() { kc -n "$NS" get backup -o json | jq -e '[.items[]|select(.spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
 waitfor 120 backup_done && pass "immediate base backup completed (method plugin)" || { kc -n "$NS" get backup -o wide; die "no completed base backup"; }
+
+waitfor 12 sidecar_env && pass "AWS_REQUEST_CHECKSUM_CALCULATION=when_required reached the instance pod's sidecar" || fail "checksum env not in the instance pod"
 
 step "marker rows and the recovery point"
 sql $DB "create table pitr_marker(id text primary key, at timestamptz default now())" >/dev/null

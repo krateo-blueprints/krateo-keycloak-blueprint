@@ -75,6 +75,14 @@ metadata:
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
 spec:
+  {{- if dig "sidecar" "checksumsWhenRequired" false $os }}
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  {{- end }}
   {{- with $os.retentionPolicy }}
   retentionPolicy: {{ . | quote }}
   {{- end }}

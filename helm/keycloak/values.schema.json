@@ -192,7 +192,17 @@
                       },
                       "additionalProperties": false
                     },
-                    "wal": {
+                    "sidecar": {
+                  "type": "object",
+                  "properties": {
+                    "checksumsWhenRequired": {
+                      "type": "boolean",
+                      "description": "Set AWS_REQUEST_CHECKSUM_CALCULATION and AWS_RESPONSE_CHECKSUM_VALIDATION to when_required on the plugin sidecar (ObjectStore instanceSidecarConfiguration.env), for S3-compatible stores that reject boto3's default checksums (e.g. Google Cloud Storage's interoperability endpoint)."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "wal": {
                       "type": "object",
                       "properties": {
                         "compression": {

@@ -100,6 +100,13 @@ try:
                         "--set", P + "google.gkeEnvironment=true")
     if rc or "gkeEnvironment: true" not in g:
         errors.append(f"google gkeEnvironment variant did not render: {err[:200]}")
+    if "instanceSidecarConfiguration" in enabled:
+        errors.append("checksum env rendered without sidecar.checksumsWhenRequired")
+    rc, ck, err = render(chart, *S3, "--set", P + "sidecar.checksumsWhenRequired=true")
+    ob = next((d for d in yaml.safe_load_all(ck) if d and d["kind"] == "ObjectStore"), None) if rc == 0 else None
+    env = {e["name"]: e["value"] for e in ob["spec"]["instanceSidecarConfiguration"]["env"]} if ob else {}
+    if env != {"AWS_REQUEST_CHECKSUM_CALCULATION": "when_required", "AWS_RESPONSE_CHECKSUM_VALIDATION": "when_required"}:
+        errors.append(f"checksumsWhenRequired did not render the two env vars: {env} {err[:120]}")
     # 3. refusals
     base_on = ["--set", P + "enabled=true", "--set", P + "destinationPath=s3://example-bucket/kc"]
     expect_fail(chart, "no credentials", "no credentials given", *base_on)
