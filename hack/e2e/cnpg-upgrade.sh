@@ -290,5 +290,74 @@ waitfor 120 post_backup && pass "a NEW base backup completed after the upgrade" 
 waitfor 60 kc -n "$NS" wait --for=condition=Ready keycloak/keycloak --timeout=5s && pass "Keycloak CR Ready after the upgrade" || fail "Keycloak CR not Ready after the upgrade"
 kc_serves "after" && pass "Keycloak serves after the upgrade (discovery 200, admin token 200: a database write)" || fail "Keycloak does not serve after the upgrade"
 
+if [ "$ARM" = unpinned ]; then
+step "recovery on the upgraded operator ($CNPG_TO): CONTROL without an image, then the chart with the source's image"
+sqlc() { kc -n "$NS" exec "$1-1" -c postgres -- psql -U postgres -d keycloak -v ON_ERROR_STOP=1 -At -c "$2"; }
+RC=db.cloudnativepg.recovery
+# the chart refuses a recovery without recovery.imageName
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --dry-run --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored > "$WK/noimg.log" 2>&1
+if grep -q 'recovery.imageName is required' "$WK/noimg.log"; then pass "the chart refuses a recovery without recovery.imageName"; else fail "the chart did not refuse a recovery without recovery.imageName"; tail -5 "$WK/noimg.log"; fi
+
+# (a) CONTROL: a raw CNPG manifest, NOT the chart, with NO imageName, created on the 1.31 operator
+cat > "$WK/ctl.yaml" <<YAML
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: keycloak-db-ctl
+  namespace: $NS
+spec:
+  instances: 1
+  storage:
+    size: 1Gi
+  bootstrap:
+    recovery:
+      source: origin
+      database: keycloak
+      owner: keycloak
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: $STORE
+          serverName: $DB
+YAML
+kc apply -f "$WK/ctl.yaml" >/dev/null && pass "CONTROL: raw recovery Cluster applied with no imageName (source: the PostgreSQL $BEFORE_VER backup)" || die "control apply"
+CT0=$(date +%s)
+ctl_cluster() { kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-ctl -o json; }
+ctl_bad() { kc -n "$NS" get pods -l cnpg.io/cluster=keycloak-db-ctl -o json | jq -e '[.items[]|(.status.initContainerStatuses[]?,.status.containerStatuses[]?)|select((.state.waiting.reason//"")|test("CrashLoopBackOff|Error")) or ((.state.terminated.exitCode//0)!=0) or (.restartCount>0)]|length>0' >/dev/null; }
+while [ $(( $(date +%s) - CT0 )) -lt 480 ]; do
+  ph=$(ctl_cluster | jq -r '.status.phase // "?"')
+  [ "$ph" = "Cluster in healthy state" ] && break
+  if ctl_bad && [ $(( $(date +%s) - CT0 )) -ge 90 ]; then break; fi
+  sleep 10
+done
+echo "EVIDENCE [$ARM] CONTROL after $(( $(date +%s) - CT0 )) s: $(ctl_cluster | jq -c '{specImageName:.spec.imageName, statusImage:.status.image, phase:.status.phase, phaseReason:.status.phaseReason, readyInstances:.status.readyInstances, conditions:[.status.conditions[]?|{type,status,reason,message}]}' | cut -c1-900)"
+echo "EVIDENCE [$ARM] CONTROL pods: $(kc -n "$NS" get pods -l cnpg.io/cluster=keycloak-db-ctl -o json | jq -c '[.items[]|{name:.metadata.name,phase:.status.phase,init:[.status.initContainerStatuses[]?|{n:.name,ready,restarts:.restartCount,state:(.state|keys[0]),reason:(.state[]?.reason),exit:(.state.terminated.exitCode)}],main:[.status.containerStatuses[]?|{n:.name,ready,restarts:.restartCount,state:(.state|keys[0]),reason:(.state[]?.reason)}]}]' | cut -c1-1200)"
+echo "EVIDENCE [$ARM] CONTROL jobs: $(kc -n "$NS" get jobs -o name | tr '\n' ' ')"
+for p in $(kc -n "$NS" get pods -l cnpg.io/cluster=keycloak-db-ctl -o name); do
+  kc -n "$NS" logs "$p" --all-containers --prefix --tail=60 > "$OUT/control-$(basename "$p").log" 2>&1
+  grep -i -E 'error|fatal|incompatible|not compatible|version|image|major|failed|panic' "$OUT/control-$(basename "$p").log" | tail -25 | cut -c1-400 | sed 's/^/CTLLOG /'
+  kc -n "$NS" get "$p" -o jsonpath='{range .status.initContainerStatuses[*]}{.name}{" last="}{.lastState.terminated.reason}{" msg="}{.lastState.terminated.message}{"\n"}{end}' 2>/dev/null | cut -c1-400 | sed 's/^/CTLSTATE /'
+done
+kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --since=15m 2>/dev/null | grep 'keycloak-db-ctl' | grep -i -E 'error|fail|image|version|recover' | tail -15 | cut -c1-400 | sed 's/^/CTLOP /'
+CTL_IMG=$(ctl_cluster | jq -r '.spec.imageName // ""')
+case "$CTL_IMG" in *:19*) echo "EVIDENCE [$ARM] CONTROL: the 1.31 operator defaulted the new cluster to PostgreSQL 19 ($CTL_IMG)";; *) echo "NOTE [$ARM] CONTROL: the new cluster's image is '$CTL_IMG'";; esac
+CTL_PH=$(ctl_cluster | jq -r '.status.phase // "?"')
+echo "EVIDENCE [$ARM] CONTROL outcome: phase '$CTL_PH', image '$CTL_IMG'"
+kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db-ctl --wait=true --timeout=300s >/dev/null 2>&1 && pass "CONTROL cluster deleted explicitly" || fail "control cluster not deleted"
+
+# (b) the chart's recovery with recovery.imageName = the source's (18) image
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored --set $RC.imageName="$BEFORE_IMG" > "$WK/rec.log" 2>&1 \
+  && pass "chart recovery with recovery.imageName=$BEFORE_IMG applied" || { tail -20 "$WK/rec.log"; fail "chart recovery upgrade"; }
+waitfor 120 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "the chart's recovery Cluster is Ready on $CNPG_TO" || { kc -n "$NS" get cluster,pods; fail "chart recovery Cluster not Ready"; }
+RR=$(sqlc keycloak-db-restored "select coalesce(string_agg(id, ',' order by id),'') from upgrade_marker" 2>/dev/null)
+RV=$(sqlc keycloak-db-restored 'show server_version_num' 2>/dev/null)
+RI=$(kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-restored -o jsonpath='{.status.image}')
+echo "EVIDENCE [$ARM] chart recovery: status.image=$RI server_version_num=$RV rows=[$RR]"
+[ "$RI" = "$BEFORE_IMG" ] && [ "$RV" = "$BEFORE_VER" ] && pass "the restored cluster runs the source's image and PostgreSQL version" || fail "restored image/version differ: $RI $RV"
+[ "$RR" = "before-1,before-2" ] && pass "restored: the row set is correct" || fail "restored rows are [$RR]"
+fi
+
 echo; echo "RESULT arm=$ARM fails=$FAILS $(now)"
 exit "$FAILS"

@@ -175,10 +175,15 @@ step "restore THROUGH VALUES: recovery.* with target T"
 # free the hand-made recovery clusters (memory); the chart-rendered one is what is tested from here
 kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db-pitr keycloak-db-latest --wait=true >/dev/null 2>&1
 RC=db.cloudnativepg.recovery
-hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored \
+# recovery.imageName is required: the SOURCE cluster's image, read live (a physical restore cannot cross a PostgreSQL major)
+SRC_IMG=$(kc -n "$NS" get cluster.postgresql.cnpg.io $DB -o jsonpath='{.status.image}')
+echo "EVIDENCE recovery.imageName from the main Cluster's status.image: $SRC_IMG"
+[ -n "$SRC_IMG" ] && pass "read the source image from status.image" || die "empty status.image"
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored --set $RC.imageName="$SRC_IMG" \
   --set $RC.target.time="$T" --set $RC.archive.enabled=true > "$WK/kc-up1.log" 2>&1 \
   && pass "helm upgrade with recovery.enabled and target.time" || { tail -20 "$WK/kc-up1.log"; die "helm upgrade (recovery)"; }
 waitfor 180 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "chart-rendered recovery Cluster Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
+[ "$(kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-restored -o jsonpath='{.spec.imageName}')" = "$SRC_IMG" ] && pass "the recovery Cluster runs the source's image" || fail "the recovery Cluster's image differs from the source's"
 R=$(rows keycloak-db-restored); echo "EVIDENCE values-restored cluster rows (target $T): [$R]"
 [ "$R" = "A" ] && pass "values restore: row A present, row B ABSENT" || fail "values-restore rows are [$R], expected [A]"
 R=$(rows $DB); echo "EVIDENCE main cluster rows after the restore: [$R]"

@@ -5,7 +5,7 @@
    identical to the render with the whole `objectStore`, `recovery` and `serve` keys ABSENT from values (what an
    upgrade with --reuse-values from an older release gives). Also with recovery.* set but not enabled.
    POSITIVE CONTROL: the enabled render differs from the absent-keys render.
-2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.6.0) every render with
+2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.7.0) every render with
    externalSecret off is byte-identical: the default, objectStore enabled (s3), with recovery, with the checksum and
    addressing passthroughs. POSITIVE CONTROLS: a render with one value changed differs from the release's, and an
    ExternalSecret render differs from it.
@@ -40,7 +40,8 @@ S3 = [
     "--set", P + "s3.accessKeyId.name=creds", "--set", P + "s3.accessKeyId.key=ID",
     "--set", P + "s3.secretAccessKey.name=creds", "--set", P + "s3.secretAccessKey.key=SECRET",
 ]
-REC = ["--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored"]
+IMG = "ghcr.io/example/postgresql:18.6-system-trixie"
+REC = ["--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored", "--set", R + "imageName=" + IMG]
 errors = []
 
 
@@ -99,7 +100,7 @@ def expect_fail(chart, label, needle, *args, api=True):
 
 
 work = Path(tempfile.mkdtemp(prefix="osbk-"))
-tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.6.0"
+tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.7.0"
 try:
     chart = stamped("helm/keycloak", str(work / "head"))
     absent = keys_absent(work, chart)
@@ -110,7 +111,7 @@ try:
         sys.exit(f"::error::default render failed: head={err[:200]} absent={erra[:200]}")
     if head != gone:
         errors.append("feature off differs from the keys being absent")
-    rc, off, _ = render(chart, "--set", R + "clusterName=x", "--set", R + "target.time=2026-01-01T00:00:00Z", api=False)
+    rc, off, _ = render(chart, "--set", R + "clusterName=x", "--set", R + "imageName=x:1", "--set", R + "target.time=2026-01-01T00:00:00Z", api=False)
     if rc or off != gone:
         errors.append("recovery.* set but not enabled changes the render")
     rc, enabled, err = render(chart, *S3)
@@ -131,7 +132,6 @@ try:
         errors.append(f"the default render differs from {tag}")
     cases = {
         "objectStore s3": S3,
-        "objectStore s3 + recovery": [*S3, *REC, "--set", R + "target.time=2026-01-01T12:00:00Z"],
         "passthroughs": [*S3, "--set", P + "sidecar.checksumsWhenRequired=true", "--set", P + "s3AddressingStyle=path"],
     }
     for label, extra in cases.items():
@@ -185,6 +185,10 @@ try:
         errors.append(f"recovery bootstrap wrong: {br}")
     if ext.get("name") != "barman-cloud.cloudnative-pg.io" or ext["parameters"] != {"barmanObjectName": "keycloak-db-objectstore", "serverName": "keycloak-db"}:
         errors.append(f"recovery source wrong: {ext}")
+    if rec["spec"].get("imageName") != IMG:
+        errors.append(f"the recovery Cluster does not carry recovery.imageName: {rec['spec'].get('imageName')}")
+    if main_r["spec"].get("imageName") == IMG:
+        errors.append("recovery.imageName leaked into the main Cluster")
     if "plugins" in rec["spec"]:
         errors.append("the recovery Cluster archives by default")
     kc = find(rd, "Keycloak")["spec"]["db"]
@@ -226,6 +230,8 @@ try:
     expect_fail(chart, "recovery: same clusterName", "must differ from db.cloudnativepg.clusterName", *S3, "--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db")
     expect_fail(chart, "recovery: no clusterName", "recovery.clusterName is required", *S3, "--set", R + "enabled=true")
     expect_fail(chart, "recovery: two targets", "at most one of time, lsn, name", *S3, *REC, "--set", R + "target.time=2026-01-01T12:00:00Z", "--set", R + "target.lsn=0/3000000")
+    expect_fail(chart, "recovery: no imageName", "recovery.imageName is required", *S3, "--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored")
+    expect_fail(chart, "recovery: no imageName, the message says how to fill it", "kubectl get cluster keycloak-db -o jsonpath", *S3, "--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored")
     expect_fail(chart, "recovery: no source", "needs a source", *REC)
     expect_fail(chart, "recovery: archive collides with the source", "is the source's serverName", *S3, *REC, "--set", R + "archive.enabled=true", "--set", R + "archive.serverName=keycloak-db")
     expect_fail(chart, "recovery: archive collides with the main", "main cluster's archive folder", *S3, *REC, "--set", R + "archive.enabled=true", "--set", R + "source.serverName=other", "--set", R + "archive.serverName=keycloak-db")

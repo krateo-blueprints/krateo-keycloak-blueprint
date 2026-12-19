@@ -5,7 +5,8 @@ name: e2e-cnpg-upgrade
 #   unpinned: db.cloudnativepg.imageName is the chart default (empty)
 #   pinned:   imageName set to the exact image the 1.30.1 operator used, before the upgrade
 # Both arms record the images, the PostgreSQL version and every phase change, and check the data, WAL archiving, a new base backup
-# and that Keycloak still serves. No secrets: everything lives and dies inside the kind cluster. Run on demand or when these files change.
+# and that Keycloak still serves. The unpinned arm then also recovers on the upgraded operator: a raw manifest with no imageName (the
+# control: what a recovery without an explicit image does on 1.31) and the chart's recovery with recovery.imageName set. No secrets: everything lives and dies inside the kind cluster. Run on demand or when these files change.
 on:
   pull_request:
     paths:
@@ -21,7 +22,7 @@ jobs:
   e2e-cnpg-upgrade:
     name: e2e-cnpg-upgrade (${{ matrix.arm }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -39,7 +40,7 @@ jobs:
           install_only: true
 
       - name: Operator upgrade 1.30 to 1.31 with an existing cluster
-        timeout-minutes: 38
+        timeout-minutes: 52
         env:
           OUT: ${{ runner.temp }}/out
           ARM: ${{ matrix.arm }}
@@ -51,7 +52,7 @@ jobs:
           {
             echo '### CNPG operator upgrade 1.30 to 1.31 (${{ matrix.arm }})'
             echo '```'
-            grep -hE '^PASS |^FAIL |^EVIDENCE |^TIMELINE |^OPLOG |^RESULT ' "${RUNNER_TEMP}/cnpg-upgrade.log" 2>/dev/null || echo "no log"
+            grep -hE '^PASS |^FAIL |^EVIDENCE |^TIMELINE |^OPLOG |^CTLLOG |^CTLSTATE |^CTLOP |^NOTE |^RESULT ' "${RUNNER_TEMP}/cnpg-upgrade.log" 2>/dev/null || echo "no log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

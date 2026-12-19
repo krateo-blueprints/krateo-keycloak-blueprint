@@ -21,6 +21,9 @@ upgrade with --reuse-values from a release without the keys renders nothing.
 {{- if eq $name $main }}
 {{- fail (printf "db.cloudnativepg.recovery.clusterName must differ from db.cloudnativepg.clusterName (%s): the recovery Cluster is a second Cluster next to the main one" $main) }}
 {{- end }}
+{{- /* A physical restore cannot cross a PostgreSQL major, and the operator's default image for NEW clusters may be a newer major
+     than the source's (CloudNativePG 1.31 defaults new clusters to PostgreSQL 19). So the image is explicit, never defaulted. */ -}}
+{{- $img := $r.imageName | default "" }}
 {{- $t := $r.target | default dict }}
 {{- $targets := list }}
 {{- range $k := list "time" "lsn" "name" }}
@@ -51,6 +54,9 @@ upgrade with --reuse-values from a release without the keys renders nothing.
 {{- fail (printf "db.cloudnativepg.recovery.archive.serverName %q is the main cluster's archive folder; choose its own" $arcServer) }}
 {{- end }}
 {{- end }}
+{{- if not $img }}
+{{- fail (printf "db.cloudnativepg.recovery.imageName is required when recovery.enabled: a physical restore cannot cross a PostgreSQL major version, and the operator's default image for NEW clusters (CloudNativePG 1.31: PostgreSQL 19) may be newer than the source's. Set it to the source Cluster's image: kubectl get cluster %s -o jsonpath='{.status.image}'" $main) }}
+{{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -61,9 +67,7 @@ metadata:
     helm.sh/resource-policy: keep
 spec:
   instances: {{ $c.instances }}
-  {{- with $c.imageName }}
-  imageName: {{ . | quote }}
-  {{- end }}
+  imageName: {{ $img | quote }}
   storage:
     size: {{ $c.storage.size | quote }}
     {{- with $c.storage.storageClass }}
