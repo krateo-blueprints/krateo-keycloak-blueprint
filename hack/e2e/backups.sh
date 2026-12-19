@@ -165,7 +165,7 @@ hm install keycloak "$WK/keycloak" -n "$NS" --set keycloak.ingress.enabled=false
   --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
   > "$WK/kc.log" 2>&1 && pass "keycloak chart installed (objectStore enabled)" || { tail -20 "$WK/kc.log"; die "keycloak chart"; }
 # the checksum env must reach the plugin sidecar in the instance pod (documented workaround for stores that reject boto3 checksums)
-sidecar_env() { kc -n "$NS" get pod $DB-1 -o json | jq -e '[.spec.containers[].env[]?|select(.name=="AWS_REQUEST_CHECKSUM_CALCULATION" and .value=="when_required")]|length>0'; }
+sidecar_env() { kc -n "$NS" get pod $DB-1 -o json | jq -e '[(.spec.containers[],.spec.initContainers[]?)|.env[]?|select(.name=="AWS_REQUEST_CHECKSUM_CALCULATION" and .value=="when_required")]|length>0'; }
 for k in objectstore/$STORE scheduledbackup/$STORE; do kc -n "$NS" get "$k" >/dev/null 2>&1 && pass "rendered $k" || fail "missing $k"; done
 
 step "Cluster Ready, WAL archiving OK, base backup"
@@ -178,7 +178,7 @@ fi
 backup_done() { kc -n "$NS" get backup -o json | jq -e '[.items[]|select(.spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
 waitfor 120 backup_done && pass "immediate base backup completed (method plugin)" || { kc -n "$NS" get backup -o wide; die "no completed base backup"; }
 
-waitfor 12 sidecar_env && pass "AWS_REQUEST_CHECKSUM_CALCULATION=when_required reached the instance pod's sidecar" || fail "checksum env not in the instance pod"
+waitfor 12 sidecar_env && pass "AWS_REQUEST_CHECKSUM_CALCULATION=when_required reached the instance pod's sidecar" || { fail "checksum env not in the instance pod"; kc -n "$NS" get pod $DB-1 -o json | jq -c '[(.spec.containers[],.spec.initContainers[]?)|{name,env:[.env[]?.name]}]'; kc -n "$NS" get objectstore $STORE -o jsonpath='{.spec.instanceSidecarConfiguration}'; echo; }
 
 step "marker rows and the recovery point"
 sql $DB "create table pitr_marker(id text primary key, at timestamptz default now())" >/dev/null
