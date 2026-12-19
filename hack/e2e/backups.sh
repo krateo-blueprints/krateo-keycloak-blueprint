@@ -9,6 +9,7 @@
 #   then THROUGH VALUES: recovery.* (target T) -> [A] on a second Cluster, main [A,B]; serve recovery / main repoints the Keycloak CR;
 #   promotion of the restored Cluster; helm uninstall keeps both Clusters and their PVCs.
 #   finally one arm where the object-store credentials come ONLY through an ExternalSecret (ESO, kubernetes provider),
+#   then hack/e2e/backups-copy.sh: moving the destination on a live cluster and restoring from a copy in another bucket.
 #   and the arm "archiving breaks" (hack/e2e/archiving-alert.sh): the archiving Alerts against the real Alert CRD and a real ClickHouse over
 #   the logs of a healthy, a credential-broken and a restored archiving window.
 # The Keycloak server itself is not started (only the operator's CRDs are applied): the proof is about the database.
@@ -585,6 +586,8 @@ echo "EVIDENCE [lock] sidecar and plugin log lines matching AccessDenied|403|For
 [ "$BAD" = 0 ] && pass "[lock] no AccessDenied/403 in the sidecar or plugin logs" || { grep -i -E 'AccessDenied|[( ]403[) ,:]|Forbidden|ObjectLock|Object Lock' "$SC" | head -10 | cut -c1-300 | sed 's/^/LOCKLOG /'; fail "[lock] the sidecar or plugin logged an access error against the locked bucket"; }
 fi
 
+# B1 move the destination on a live cluster, B2 restore from a copy in another bucket (recovery.source.store)
+. "$ROOT/hack/e2e/backups-copy.sh"
 source "$ROOT/hack/e2e/archiving-alert.sh"
 arm_archiving_alert
 

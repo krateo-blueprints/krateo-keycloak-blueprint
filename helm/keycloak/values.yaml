@@ -199,8 +199,60 @@ db:
                               # major than the source's: set the source's image, e.g.
                               # kubectl get cluster <clusterName above> -o jsonpath='{.status.image}'
       source:
-        objectStore: ""       # an ObjectStore in this namespace; "" = this chart's own (<clusterName>-objectstore)
+        objectStore: ""       # an ObjectStore in this namespace; "" = this chart's own (<clusterName>-objectstore), or the
+                              # recovery-only store below when store.enabled
         serverName: ""        # the source's folder in the store; "" = clusterName above
+        # A second ObjectStore, for RESTORING ONLY: render <clusterName>-recovery-source with its own destination and credentials
+        # and read the recovery from it. For a restore from a COPY of the archive in another bucket (for example one that an
+        # external job fills with only completed backups and their WAL, write-once, under a retention lock), where the
+        # main objectStore above keeps archiving to its own bucket. Needs recovery.enabled. When enabled, source.objectStore
+        # defaults to it (a different explicit source.objectStore is refused). It is never used for archiving: no
+        # retentionPolicy, no schedule, no WAL or data compression keys; read-only credentials are enough (README: "Restoring
+        # from a copy in another bucket"). Same shape as backup.objectStore for the keys that apply to reading.
+        store:
+          enabled: false
+          destinationPath: ""     # s3://bucket/path or gs://bucket/path; required when enabled
+          endpointURL: ""         # optional: S3-compatible stores that are not AWS
+          # Credential Secret from an ExternalSecret instead of a Secret you supply: same options as
+          # backup.objectStore.externalSecret; renders ONE ExternalSecret <clusterName>-recovery-source-credentials.
+          externalSecret:
+            enabled: false
+            refreshInterval: 1h
+            secretStoreRef:
+              kind: ClusterSecretStore   # ClusterSecretStore | SecretStore
+              name: ""                   # required when enabled
+            s3:
+              accessKeyId:
+                key: ""
+                property: ""
+              secretAccessKey:
+                key: ""
+                property: ""
+              region:                    # optional
+                key: ""
+                property: ""
+            google:
+              applicationCredentials:
+                key: ""
+                property: ""
+          s3AddressingStyle: ""   # "", auto, virtual, path
+          s3:
+            accessKeyId:
+              name: ""
+              key: ""
+            secretAccessKey:
+              name: ""
+              key: ""
+            region:      # optional
+              name: ""
+              key: ""
+          google:
+            applicationCredentials:
+              name: ""
+              key: ""
+            gkeEnvironment: false
+          sidecar:
+            checksumsWhenRequired: false   # as backup.objectStore.sidecar: for stores that reject boto3's default checksums
       target:                 # at most one; none = recover to the latest archived WAL
         time: ""              # RFC 3339, e.g. 2026-01-01T12:00:00+00:00
         lsn: ""

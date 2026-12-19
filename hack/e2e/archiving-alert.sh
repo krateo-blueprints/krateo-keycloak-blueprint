@@ -64,7 +64,7 @@ arm_archiving_alert() {
 
   # free memory: the previous arm's clusters, then a fresh namespace of its own
   local n
-  for n in "${XN:-kc-existing}" "${LN:-kc-lock}"; do kc -n "$n" delete cluster.postgresql.cnpg.io --all --wait=true --timeout=300s >/dev/null 2>&1; done
+  for n in "${XN:-kc-existing}" "${LN:-kc-lock}" "${MN:-kc-move}"; do kc -n "$n" delete cluster.postgresql.cnpg.io --all --wait=true --timeout=300s >/dev/null 2>&1; done
   kc create namespace $AN >/dev/null
   kc -n "$NS" get secret store-creds -o json | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.namespace,.metadata.ownerReferences,.metadata.managedFields)' | kc -n $AN apply -f - >/dev/null \
     && pass "[alert] credential Secret store-creds copied (values not printed)" || die "[alert] copy of store-creds"

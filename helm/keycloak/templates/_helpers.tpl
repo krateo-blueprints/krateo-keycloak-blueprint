@@ -59,3 +59,123 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- fail (printf "db.cloudnativepg.serve must be main or recovery, got %q" $serve) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     keycloak.objectStoreCredentials -- validates one ObjectStore's destination and credentials (an s3 or google Secret
+     reference, or an ExternalSecret that produces the Secret) and returns the resolved values through the `out` dict.
+     Shared by the archiving ObjectStore (templates/objectstore-cnpg.yaml) and the recovery-only one
+     (templates/objectstore-recovery-source-cnpg.yaml), so both refuse the same things with the same messages.
+     Called with a dict: root ($), os (the values map), p (the values path used in messages), esName (the name of
+     the Secret an ExternalSecret produces), out (a dict, filled: dest s3 g given useS3 useGoogle es esS3 esG esUseS3
+     esUseGoogle remote). It renders nothing; call it as {{ $_ := include ... }}.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "keycloak.objectStoreCredentials" -}}
+{{- $root := .root }}
+{{- $os := .os }}
+{{- $p := .p }}
+{{- $esName := .esName }}
+{{- $out := .out }}
+{{- $dest := $os.destinationPath | default "" }}
+{{- if not $dest }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.destinationPath is required when enabled (s3://... or gs://...)") }}
+{{- end }}
+{{- /* a reference is "given" when name or key is set; a given one needs both */ -}}
+{{- $s3 := $os.s3 | default dict }}
+{{- $g := $os.google | default dict }}
+{{- range $label, $m := dict "s3" $s3 "google" $g }}
+{{- if not (kindIs "map" $m) }}
+{{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.%s must be an object of Secret references; a literal value is not accepted") $label) }}
+{{- end }}
+{{- range $k, $v := $m }}
+{{- if and (ne $k "gkeEnvironment") (not (kindIs "map" $v)) }}
+{{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.%s.%s must be a Secret reference {name, key}; a literal value is not accepted") $label $k) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* Credential Secret from an ExternalSecret: validated here, then s3/google are REPLACED by references to the Secret the
+     ExternalSecret produces, so everything below (given-checks, scheme checks, the ObjectStore) is the same path. */ -}}
+{{- $es := $os.externalSecret | default dict }}
+{{- $esS3 := $es.s3 | default dict }}
+{{- $esG := $es.google | default dict }}
+{{- $remote := dict }}
+{{- $esUseS3 := false }}
+{{- $esUseGoogle := false }}
+{{- if $es.enabled }}
+{{- $inline := list }}
+{{- range $label, $m := dict "s3.accessKeyId" $s3.accessKeyId "s3.secretAccessKey" $s3.secretAccessKey "s3.region" $s3.region "google.applicationCredentials" $g.applicationCredentials }}
+{{- if or (dig "name" "" ($m | default dict)) (dig "key" "" ($m | default dict)) }}{{ $inline = append $inline $label }}{{ end }}
+{{- end }}
+{{- if $inline }}
+{{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret.enabled produces the credential Secret itself: %s must be empty (a Secret reference of your own and an ExternalSecret are mutually exclusive)") (join ", " $inline)) }}
+{{- end }}
+{{- if $g.gkeEnvironment }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.google.gkeEnvironment needs no credential Secret: it cannot be combined with externalSecret.enabled") }}
+{{- end }}
+{{- if not (dig "secretStoreRef" "name" "" $es) }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret.secretStoreRef.name is required when externalSecret.enabled") }}
+{{- end }}
+{{- range $label, $m := dict "s3.accessKeyId" $esS3.accessKeyId "s3.secretAccessKey" $esS3.secretAccessKey "s3.region" $esS3.region "google.applicationCredentials" $esG.applicationCredentials }}
+{{- if or (dig "key" "" ($m | default dict)) (dig "property" "" ($m | default dict)) }}
+{{- if not (dig "key" "" $m) }}
+{{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret.%s needs the remote key (a property alone names nothing)") $label) }}
+{{- end }}
+{{- $_ := set $remote $label true }}
+{{- end }}
+{{- end }}
+{{- $esUseS3 = or (hasKey $remote "s3.accessKeyId") (hasKey $remote "s3.secretAccessKey") (hasKey $remote "s3.region") }}
+{{- $esUseGoogle = hasKey $remote "google.applicationCredentials" }}
+{{- if and $esUseS3 $esUseGoogle }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret: both an s3 and a google remote key are set; set exactly one credential kind") }}
+{{- end }}
+{{- if not (or $esUseS3 $esUseGoogle) }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret: no remote key set; set s3 (accessKeyId and secretAccessKey) or google (applicationCredentials)") }}
+{{- end }}
+{{- if and $esUseS3 (not (and (hasKey $remote "s3.accessKeyId") (hasKey $remote "s3.secretAccessKey"))) }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret.s3 needs both accessKeyId.key and secretAccessKey.key") }}
+{{- end }}
+{{- $esApi := "external-secrets.io/v1/ExternalSecret" }}
+{{- if not ($root.Capabilities.APIVersions.Has $esApi) }}
+{{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret.enabled needs the kind ExternalSecret (%s), which this cluster does not serve: install the External Secrets Operator (a release serving external-secrets.io/v1) first. For an offline render (helm template) pass --api-versions %s") $esApi $esApi) }}
+{{- end }}
+{{- if $esUseS3 }}
+{{- $s3 = dict "accessKeyId" (dict "name" $esName "key" "ACCESS_KEY_ID") "secretAccessKey" (dict "name" $esName "key" "ACCESS_SECRET_KEY") }}
+{{- if hasKey $remote "s3.region" }}{{ $_ := set $s3 "region" (dict "name" $esName "key" "REGION") }}{{ end }}
+{{- else }}
+{{- $g = dict "applicationCredentials" (dict "name" $esName "key" "credentials.json") }}
+{{- end }}
+{{- end }}
+{{- $given := dict }}
+{{- range $label, $m := dict "s3.accessKeyId" $s3.accessKeyId "s3.secretAccessKey" $s3.secretAccessKey "s3.region" $s3.region "google.applicationCredentials" $g.applicationCredentials }}
+{{- if or (dig "name" "" ($m | default dict)) (dig "key" "" ($m | default dict)) }}
+{{- $_ := set $given $label true }}
+{{- if not (and (dig "name" "" $m) (dig "key" "" $m)) }}
+{{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.%s needs both name and key") $label) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $useS3 := or (hasKey $given "s3.accessKeyId") (hasKey $given "s3.secretAccessKey") (hasKey $given "s3.region") }}
+{{- $useGoogle := or (hasKey $given "google.applicationCredentials") $g.gkeEnvironment }}
+{{- if and (hasKey $given "google.applicationCredentials") $g.gkeEnvironment }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.google: set applicationCredentials or gkeEnvironment, not both") }}
+{{- end }}
+{{- if and $useS3 $useGoogle }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore: more than one credential kind given (s3 and google); set exactly one") }}
+{{- end }}
+{{- if not (or $useS3 $useGoogle) }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore: no credentials given; set exactly one of s3 (accessKeyId, secretAccessKey) or google (applicationCredentials or gkeEnvironment)") }}
+{{- end }}
+{{- if $useS3 }}
+{{- if not (and (hasKey $given "s3.accessKeyId") (hasKey $given "s3.secretAccessKey")) }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.s3 needs both accessKeyId and secretAccessKey") }}
+{{- end }}
+{{- if not (hasPrefix "s3://" $dest) }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.s3 credentials need a destinationPath starting with s3://") }}
+{{- end }}
+{{- end }}
+{{- if and $useGoogle (not (hasPrefix "gs://" $dest)) }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.google credentials need a destinationPath starting with gs://") }}
+{{- end }}
+{{- range $k, $v := dict "dest" $dest "s3" $s3 "g" $g "given" $given "useS3" $useS3 "useGoogle" $useGoogle "es" $es "esS3" $esS3 "esG" $esG "esUseS3" $esUseS3 "esUseGoogle" $esUseGoogle "remote" $remote }}
+{{- $_ := set $out $k $v }}
+{{- end }}
+{{- end -}}

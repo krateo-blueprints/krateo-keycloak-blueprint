@@ -35,9 +35,12 @@ upgrade with --reuse-values from a release without the keys renders nothing.
 {{- $os := dig "backup" "objectStore" dict $c }}
 {{- $src := $r.source | default dict }}
 {{- $srcStore := $src.objectStore | default "" }}
-{{- if and (not $srcStore) (not $os.enabled) }}
-{{- fail "db.cloudnativepg.recovery needs a source: set recovery.source.objectStore, or enable db.cloudnativepg.backup.objectStore (this chart's own ObjectStore is the default source)" }}
+{{- $recStore := dig "store" "enabled" false $src }}
+{{- if and (not $srcStore) (not $os.enabled) (not $recStore) }}
+{{- fail "db.cloudnativepg.recovery needs a source: set recovery.source.objectStore, or enable db.cloudnativepg.recovery.source.store (a recovery-only object store), or enable db.cloudnativepg.backup.objectStore (this chart's own ObjectStore is the default source)" }}
 {{- end }}
+{{- /* the recovery-only store is the source when enabled; its own template refuses a conflicting explicit source.objectStore */ -}}
+{{- if $recStore }}{{ $srcStore = printf "%s-recovery-source" $main }}{{ end }}
 {{- $srcStore = $srcStore | default (printf "%s-objectstore" $main) }}
 {{- $srcServer := $src.serverName | default $main }}
 {{- $arc := $r.archive | default dict }}
