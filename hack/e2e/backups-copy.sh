@@ -280,8 +280,14 @@ ctl() { # <bucket> <cluster> <pattern the failure must show>
   else
     pass "[control] $name did NOT become Ready (the restore from an incomplete copy refuses)"
   fi
-  local logs; logs=$( { kc -n $MN logs -l "cnpg.io/cluster=$name" --all-containers --tail=300 2>&1; kc -n $MN logs -l "cnpg.io/cluster=$name" --all-containers --previous --tail=300 2>&1
-                       kc -n cnpg-system logs deploy/plugin-barman-cloud --since-time="$CTL_TS" 2>&1; } | cut -c1-400)
+  # the restore job's pod is retried with a back-off: poll the logs (current and previous attempt) until the failure text shows
+  local logs i
+  for i in 1 2 3 4 5 6 7 8; do
+    logs=$( { kc -n $MN logs -l "cnpg.io/cluster=$name" --all-containers --tail=300 2>&1; kc -n $MN logs -l "cnpg.io/cluster=$name" --all-containers --previous --tail=300 2>&1
+              kc -n cnpg-system logs deploy/plugin-barman-cloud --since-time="$CTL_TS" 2>&1; } | cut -c1-400)
+    grep -qiE "$pat" <<<"$logs" && break
+    sleep 15
+  done
   grep -iE "$pat" <<<"$logs" | head -3 | sed "s/^/RECORD control $name failure: /"
   if grep -qiE "$pat" <<<"$logs"; then pass "[control] $name: the failure names the cause ($pat)"
   else fail "[control] $name: no log line matches '$pat'"; grep -v '^$' <<<"$logs" | tail -25 | sed "s/^/RECORD control $name log tail: /"; fi
