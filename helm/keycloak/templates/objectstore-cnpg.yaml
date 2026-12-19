@@ -1,0 +1,139 @@
+{{- /*
+Opt-in object-store backups with point-in-time recovery through the CNPG barman-cloud plugin (CNPG-I,
+plugin-barman-cloud). Renders an ObjectStore and a ScheduledBackup (method plugin); the Cluster's
+spec.plugins entry (WAL archiving) is in cluster-cnpg.yaml. Read with dig, so an upgrade with
+--reuse-values from a release without the key renders nothing new.
+
+Credentials are Secret references ({name, key}) only. Exactly one kind (s3 or google) must be given.
+*/ -}}
+{{- $cnpg := .Values.db.cloudnativepg | default dict }}
+{{- $os := dig "backup" "objectStore" dict $cnpg }}
+{{- if $os.enabled }}
+{{- if ne .Values.db.provider "cloudnativepg" }}
+{{- fail "db.cloudnativepg.backup.objectStore.enabled applies only to db.provider=cloudnativepg" }}
+{{- end }}
+{{- $api := "barmancloud.cnpg.io/v1/ObjectStore" }}
+{{- if not (.Capabilities.APIVersions.Has $api) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.enabled needs the kind ObjectStore (%s), which this cluster does not serve: install the CloudNativePG barman-cloud plugin (plugin-barman-cloud >= 0.16.0, in the CloudNativePG operator's namespace; it needs cert-manager) first. For an offline render (helm template) pass --api-versions %s" $api $api) }}
+{{- end }}
+{{- $dest := $os.destinationPath | default "" }}
+{{- if not $dest }}
+{{- fail "db.cloudnativepg.backup.objectStore.destinationPath is required when enabled (s3://... or gs://...)" }}
+{{- end }}
+{{- /* a reference is "given" when name or key is set; a given one needs both */ -}}
+{{- $s3 := $os.s3 | default dict }}
+{{- $g := $os.google | default dict }}
+{{- range $label, $m := dict "s3" $s3 "google" $g }}
+{{- if not (kindIs "map" $m) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.%s must be an object of Secret references; a literal value is not accepted" $label) }}
+{{- end }}
+{{- range $k, $v := $m }}
+{{- if and (ne $k "gkeEnvironment") (not (kindIs "map" $v)) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.%s.%s must be a Secret reference {name, key}; a literal value is not accepted" $label $k) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $given := dict }}
+{{- range $label, $m := dict "s3.accessKeyId" $s3.accessKeyId "s3.secretAccessKey" $s3.secretAccessKey "s3.region" $s3.region "google.applicationCredentials" $g.applicationCredentials }}
+{{- if or (dig "name" "" ($m | default dict)) (dig "key" "" ($m | default dict)) }}
+{{- $_ := set $given $label true }}
+{{- if not (and (dig "name" "" $m) (dig "key" "" $m)) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.%s needs both name and key" $label) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $useS3 := or (hasKey $given "s3.accessKeyId") (hasKey $given "s3.secretAccessKey") (hasKey $given "s3.region") }}
+{{- $useGoogle := or (hasKey $given "google.applicationCredentials") $g.gkeEnvironment }}
+{{- if and (hasKey $given "google.applicationCredentials") $g.gkeEnvironment }}
+{{- fail "db.cloudnativepg.backup.objectStore.google: set applicationCredentials or gkeEnvironment, not both" }}
+{{- end }}
+{{- if and $useS3 $useGoogle }}
+{{- fail "db.cloudnativepg.backup.objectStore: more than one credential kind given (s3 and google); set exactly one" }}
+{{- end }}
+{{- if not (or $useS3 $useGoogle) }}
+{{- fail "db.cloudnativepg.backup.objectStore: no credentials given; set exactly one of s3 (accessKeyId, secretAccessKey) or google (applicationCredentials or gkeEnvironment)" }}
+{{- end }}
+{{- if $useS3 }}
+{{- if not (and (hasKey $given "s3.accessKeyId") (hasKey $given "s3.secretAccessKey")) }}
+{{- fail "db.cloudnativepg.backup.objectStore.s3 needs both accessKeyId and secretAccessKey" }}
+{{- end }}
+{{- if not (hasPrefix "s3://" $dest) }}
+{{- fail "db.cloudnativepg.backup.objectStore.s3 credentials need a destinationPath starting with s3://" }}
+{{- end }}
+{{- end }}
+{{- if and $useGoogle (not (hasPrefix "gs://" $dest)) }}
+{{- fail "db.cloudnativepg.backup.objectStore.google credentials need a destinationPath starting with gs://" }}
+{{- end }}
+{{- $name := printf "%s-objectstore" .Values.db.cloudnativepg.clusterName }}
+{{- $wal := $os.wal | default dict }}
+{{- $data := $os.data | default dict }}
+{{- $sb := $os.scheduledBackup | default dict }}
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+spec:
+  {{- with $os.retentionPolicy }}
+  retentionPolicy: {{ . | quote }}
+  {{- end }}
+  configuration:
+    destinationPath: {{ $dest | quote }}
+    {{- with $os.endpointURL }}
+    endpointURL: {{ . | quote }}
+    {{- end }}
+    {{- if $useS3 }}
+    s3Credentials:
+      accessKeyId:
+        name: {{ $s3.accessKeyId.name | quote }}
+        key: {{ $s3.accessKeyId.key | quote }}
+      secretAccessKey:
+        name: {{ $s3.secretAccessKey.name | quote }}
+        key: {{ $s3.secretAccessKey.key | quote }}
+      {{- if hasKey $given "s3.region" }}
+      region:
+        name: {{ $s3.region.name | quote }}
+        key: {{ $s3.region.key | quote }}
+      {{- end }}
+    {{- end }}
+    {{- if $useGoogle }}
+    googleCredentials:
+      {{- if $g.gkeEnvironment }}
+      gkeEnvironment: true
+      {{- else }}
+      applicationCredentials:
+        name: {{ $g.applicationCredentials.name | quote }}
+        key: {{ $g.applicationCredentials.key | quote }}
+      {{- end }}
+    {{- end }}
+    {{- if or $wal.compression $wal.maxParallel }}
+    wal:
+      {{- with $wal.compression }}
+      compression: {{ . }}
+      {{- end }}
+      {{- with $wal.maxParallel }}
+      maxParallel: {{ . | int }}
+      {{- end }}
+    {{- end }}
+    {{- with $data.compression }}
+    data:
+      compression: {{ . }}
+    {{- end }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+spec:
+  schedule: {{ $sb.schedule | default "0 0 2 * * *" | quote }}
+  immediate: {{ if hasKey $sb "immediate" }}{{ $sb.immediate }}{{ else }}true{{ end }}
+  backupOwnerReference: {{ $sb.backupOwnerReference | default "self" }}
+  method: plugin
+  cluster:
+    name: {{ .Values.db.cloudnativepg.clusterName }}
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+{{- end }}

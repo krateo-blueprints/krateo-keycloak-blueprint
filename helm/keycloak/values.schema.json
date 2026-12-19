@@ -88,6 +88,174 @@
                   "properties": {
                     "className": { "type": "string", "description": "VolumeSnapshotClass for CNPG volume-snapshot backups of the database (e.g. a pd.csi.storage.gke.io class on GKE). Empty = no backup configuration. The class itself is cluster infrastructure, not rendered by this chart." }
                   }
+                },
+                "objectStore": {
+                  "type": "object",
+                  "description": "Object-store backups with PITR through the CNPG barman-cloud plugin (plugin-barman-cloud v0.16.0, CloudNativePG >= 1.30, cert-manager). Credentials are Secret references only; there is deliberately no field for a literal secret.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "destinationPath": {
+                      "type": "string",
+                      "pattern": "^((s3|gs)://[^\\s]+)?$",
+                      "description": "s3://bucket/path or gs://bucket/path. Required when enabled."
+                    },
+                    "endpointURL": {
+                      "type": "string",
+                      "pattern": "^(https?://[^\\s]+)?$",
+                      "description": "Endpoint of an S3-compatible store that is not AWS."
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]*$",
+                      "description": "Folder of this cluster's data in the store; empty = the cluster name."
+                    },
+                    "retentionPolicy": {
+                      "type": "string",
+                      "pattern": "^([0-9]+[dwm])?$",
+                      "description": "Barman recovery window: days (d), weeks (w) or months (m), e.g. 30d. Empty = keep everything."
+                    },
+                    "s3": {
+                      "type": "object",
+                      "properties": {
+                        "accessKeyId": {
+                          "type": "object",
+                          "description": "Secret reference for the access key id",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "key within the Secret"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "secretAccessKey": {
+                          "type": "object",
+                          "description": "Secret reference for the secret access key",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "key within the Secret"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "region": {
+                          "type": "object",
+                          "description": "Optional Secret reference for the region",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "key within the Secret"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "google": {
+                      "type": "object",
+                      "properties": {
+                        "applicationCredentials": {
+                          "type": "object",
+                          "description": "Secret reference for the service-account JSON key",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "key within the Secret"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "gkeEnvironment": {
+                          "type": "boolean",
+                          "description": "Use the GKE workload identity instead of a key. Mutually exclusive with applicationCredentials."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "wal": {
+                      "type": "object",
+                      "properties": {
+                        "compression": {
+                          "type": "string",
+                          "enum": [
+                            "",
+                            "bzip2",
+                            "gzip",
+                            "lz4",
+                            "snappy",
+                            "xz",
+                            "zstd"
+                          ]
+                        },
+                        "maxParallel": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "0 = the plugin default."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "compression": {
+                          "type": "string",
+                          "enum": [
+                            "",
+                            "bzip2",
+                            "gzip",
+                            "lz4",
+                            "snappy",
+                            "zstd"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "scheduledBackup": {
+                      "type": "object",
+                      "properties": {
+                        "schedule": {
+                          "type": "string",
+                          "pattern": "^\\S+( \\S+){5}$",
+                          "description": "CNPG six-field cron (seconds first)."
+                        },
+                        "immediate": {
+                          "type": "boolean"
+                        },
+                        "backupOwnerReference": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "self",
+                            "cluster"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
                 }
               }
             }

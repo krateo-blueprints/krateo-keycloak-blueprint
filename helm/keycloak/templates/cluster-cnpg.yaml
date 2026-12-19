@@ -33,6 +33,18 @@ spec:
     volumeSnapshot:
       className: {{ . | quote }}
   {{- end }}
+  {{- /* Opt-in object-store backups (barman-cloud plugin): WAL archiving to the ObjectStore rendered by
+       templates/objectstore-cnpg.yaml, which also validates the values. Independent of volumeSnapshot above. */ -}}
+  {{- if dig "backup" "objectStore" "enabled" false .Values.db.cloudnativepg }}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ .Values.db.cloudnativepg.clusterName }}-objectstore
+        {{- with dig "backup" "objectStore" "serverName" "" .Values.db.cloudnativepg }}
+        serverName: {{ . | quote }}
+        {{- end }}
+  {{- end }}
   bootstrap:
     initdb:
       database: {{ .Values.db.database }}

@@ -98,6 +98,42 @@ db:
     backup:
       volumeSnapshot:
         className: ""
+      # Object-store backups with point-in-time recovery, through the CNPG barman-cloud plugin (CNPG-I,
+      # plugin-barman-cloud v0.16.0; needs CloudNativePG >= 1.30 and cert-manager). Off by default; the default
+      # render is unchanged. Enabled, the chart renders an ObjectStore (<clusterName>-objectstore), the Cluster's
+      # spec.plugins entry (WAL archiving) and a ScheduledBackup (method plugin). Credentials are Secret
+      # REFERENCES only ({name, key}); there is no field for a literal secret. Exactly one credential kind
+      # (s3 or google) must be given. May be enabled together with volumeSnapshot above (independent paths).
+      objectStore:
+        enabled: false
+        destinationPath: ""     # s3://bucket/path or gs://bucket/path; required when enabled
+        endpointURL: ""         # optional: S3-compatible stores that are not AWS
+        serverName: ""          # optional: folder in the store; "" = the cluster name
+        retentionPolicy: ""     # barman recovery window, e.g. 30d, 4w, 3m; "" = keep everything
+        s3:
+          accessKeyId:
+            name: ""
+            key: ""
+          secretAccessKey:
+            name: ""
+            key: ""
+          region:      # optional
+            name: ""
+            key: ""
+        google:
+          applicationCredentials:
+            name: ""
+            key: ""
+          gkeEnvironment: false            # use the GKE workload identity instead of a key
+        wal:
+          compression: ""       # "", bzip2, gzip, lz4, snappy, xz, zstd
+          maxParallel: 0        # 0 = the plugin default
+        data:
+          compression: ""       # "", bzip2, gzip, lz4, snappy, zstd
+        scheduledBackup:
+          schedule: "0 0 2 * * *"   # CNPG six-field cron (seconds first)
+          immediate: true           # take a base backup right away (PITR needs one)
+          backupOwnerReference: self  # none | self | cluster
 
   # --- external mode ---
   host: keycloak-postgres

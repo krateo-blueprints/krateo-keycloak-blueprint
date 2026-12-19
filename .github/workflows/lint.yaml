@@ -100,6 +100,16 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-image.py
 
+      # Gating. db.cloudnativepg.backup.objectStore (barman-cloud plugin) is off by default: the default render must be
+      # byte-identical to origin/main (with a positive control), the enabled render must carry the ObjectStore, the
+      # Cluster's plugins entry and the ScheduledBackup, and bad credentials / a missing plugin must refuse to render.
+      - name: Gate object-store backups (hack/check-object-store-backups.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          git fetch --quiet origin main || true
+          python3 hack/check-object-store-backups.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail

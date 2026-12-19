@@ -81,6 +81,103 @@ Set `hostname-strict=false` via `keycloak.additionalOptions` when in-cluster cal
 the config KOG) reach the server by its Service name. The full surface and invariants are in
 [docs/configuration.md](docs/configuration.md).
 
+## Backups and point-in-time restore (CNPG database)
+
+`db.cloudnativepg.backup.objectStore` (off by default) archives the Keycloak database's WAL and base backups to an
+object store through the **CloudNativePG barman-cloud plugin** (CNPG-I), so the database can be restored to any
+moment inside the retention window. It is the supported replacement for the in-tree `spec.backup.barmanObjectStore`.
+
+**Cluster prerequisites** (once, beside CloudNativePG): CloudNativePG **>= 1.30**, **cert-manager**, and the plugin
+installed in the operator's namespace. Tested with **plugin-barman-cloud v0.16.0** (the latest release; it requires
+CloudNativePG 1.30 or later, tested on 1.30.1) and cert-manager v1.21.4:
+
+```bash
+kubectl apply -f https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v0.16.0/manifest.yaml
+kubectl -n cnpg-system rollout status deploy/barman-cloud
+```
+
+Enabled, the chart refuses to render when `barmancloud.cnpg.io/v1/ObjectStore` is not served, naming the plugin; for an
+offline `helm template` pass `--api-versions barmancloud.cnpg.io/v1/ObjectStore`. The credentials are Secret
+**references** only (`{name, key}`); the schema has no field for a literal value. Exactly one kind: `s3`
+(`accessKeyId` + `secretAccessKey`, optional `region`) or `google` (`applicationCredentials` or
+`gkeEnvironment: true`). Azure is not offered: its credential model has five alternatives and does not map onto the
+same shape, so use the plugin's own `ObjectStore` for it.
+
+```yaml
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        enabled: true
+        destinationPath: s3://example-bucket/keycloak
+        endpointURL: https://s3.example.invalid     # only for S3-compatible stores that are not AWS
+        retentionPolicy: 30d
+        s3:
+          accessKeyId:
+            name: backup-store-credentials
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: backup-store-credentials
+            key: ACCESS_SECRET_KEY
+```
+
+It renders an `ObjectStore` named `<clusterName>-objectstore`, the Cluster's `spec.plugins` entry
+(`barman-cloud.cloudnative-pg.io`, `isWALArchiver: true`) and a `ScheduledBackup` (`method: plugin`, default
+`0 0 2 * * *`, an immediate first base backup). The data lands under `<serverName>/` in the bucket (`serverName`
+defaults to the cluster name). The retention policy is a recovery window: the plugin deletes backups and WAL older than
+it, after the next base backup completes.
+
+**Relation to volume snapshots.** `backup.volumeSnapshot.className` is a separate, independent path (CSI snapshots of
+the PVC). Both can be enabled; they do not share state. Only the object store gives point-in-time recovery, because it
+holds the WAL stream.
+
+### Restoring to a point in time
+
+The order of operations (the CI job `e2e-backups` runs steps 2 to 4 and checks the rows):
+
+1. Pick the target time (UTC, RFC 3339) and confirm it falls after the first completed base backup and before the last
+   archived WAL: `kubectl get backup` and the bucket.
+2. Apply a recovery `Cluster` under a **new name**, reading the same `ObjectStore` and `serverName` as the source:
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: keycloak-db-restored
+spec:
+  instances: 1
+  storage:
+    size: 1Gi
+  bootstrap:
+    recovery:
+      source: origin
+      database: keycloak
+      owner: keycloak
+      recoveryTarget:
+        targetTime: "2026-01-01T12:00:00+00:00"   # omit recoveryTarget to recover to the latest archived WAL
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: keycloak-db-objectstore   # <clusterName>-objectstore
+          serverName: keycloak-db                      # the source's serverName (default: its cluster name)
+```
+
+3. Wait for it: `kubectl wait --for=condition=Ready cluster/keycloak-db-restored --timeout=10m`.
+4. Check the data before switching anything (`kubectl exec keycloak-db-restored-1 -c postgres -- psql -U postgres -d keycloak`).
+5. Point Keycloak at it. The restored cluster publishes `keycloak-db-restored-rw` and `keycloak-db-restored-app`. With
+   this chart that is a values change to external mode, which reads the credentials from an existing Secret:
+   `db.provider: external`, `db.host: keycloak-db-restored-rw`, `db.secret.create: false`,
+   `db.secret.name: keycloak-db-restored-app` (keys `username` and `password`, the defaults). Scale Keycloak down first
+   (`keycloak.instances`) if you need no writes to the old database while you switch. This switch is documented, not
+   exercised by CI.
+6. The recovery Cluster above does **not** archive. To keep protecting the restored database add a `spec.plugins` entry
+   to it with its **own** `ObjectStore` or a different `serverName` (never the source's: one archive path holds one
+   server's WAL and base backups, and a second cluster writing there mixes their lineages).
+
+Deleting the old Cluster is a separate, deliberate step once the restored one is verified.
+
 ## Examples
 
 - [examples/minimal-server](examples/minimal-server/README.md) — the smallest complete

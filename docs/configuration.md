@@ -59,6 +59,12 @@ publishes.
 | `db.cloudnativepg.storage.size` | `1Gi` | PVC size. |
 | `db.cloudnativepg.storage.storageClass` | `""` | storage class; empty uses the cluster default. |
 | `db.cloudnativepg.backup.volumeSnapshot.className` | `""` | a VolumeSnapshotClass for CNPG volume-snapshot backups of the database (GKE: driver `pd.csi.storage.gke.io`). Set it, then a CNPG `Backup` with `method: volumeSnapshot` snapshots the PVC and a new Cluster restores from it (`bootstrap.recovery.volumeSnapshots`). The class is cluster infrastructure, not rendered here. Empty renders no backup configuration. |
+| `db.cloudnativepg.backup.objectStore.enabled` | `false` | object-store backups with point-in-time recovery through the CNPG barman-cloud plugin (plugin-barman-cloud v0.16.0, CloudNativePG >= 1.30, cert-manager). Renders an `ObjectStore`, the Cluster's `spec.plugins` entry and a `ScheduledBackup`; refuses to render when the plugin's `ObjectStore` kind is not served. See the README section "Backups and point-in-time restore". |
+| `db.cloudnativepg.backup.objectStore.destinationPath` / `.endpointURL` / `.serverName` | `""` | `s3://` or `gs://` path (required when enabled); endpoint of an S3-compatible store; folder in the store (empty = the cluster name). |
+| `db.cloudnativepg.backup.objectStore.s3.*` / `.google.*` | empty | credentials by Secret reference `{name, key}` only: `s3.accessKeyId`, `s3.secretAccessKey`, optional `s3.region`; or `google.applicationCredentials` or `google.gkeEnvironment: true`. Exactly one kind; none, two or a missing name/key refuses to render. There is no field for a literal secret. |
+| `db.cloudnativepg.backup.objectStore.retentionPolicy` | `""` | barman recovery window (`30d`, `4w`, `3m`); empty keeps everything. |
+| `db.cloudnativepg.backup.objectStore.wal.compression` / `.wal.maxParallel` / `.data.compression` | `""` / `0` / `""` | plugin compression (enums per the plugin) and WAL archive parallelism (0 = plugin default). |
+| `db.cloudnativepg.backup.objectStore.scheduledBackup.schedule` / `.immediate` / `.backupOwnerReference` | `0 0 2 * * *` / `true` / `self` | CNPG six-field cron; take a base backup at once (PITR needs one); `none`, `self` or `cluster`. |
 
 ### `external` mode (`db.host`, `db.port`, `db.secret.*`)
 
