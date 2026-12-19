@@ -12,8 +12,12 @@ REPLACED by that tag's values.yaml (exactly the reuse-values shape), and require
 with the chart's own defaults must produce the same kinds, so a defaulted key cannot silently switch a
 feature off under reuse-values either.
 SELF-TEST: a template reading a key absent from the old values must fail the render.
+
+ALSO. The e2e scripts (hack/e2e/*.sh) must not use `helm upgrade --reuse-values` themselves: it masks chart defaults
+and image tags in exactly the runs that are meant to show what the chart does. Each arm keeps its full values in a
+file and passes it with `-f` plus a delta. Comment lines are ignored. SELF-TEST: a planted line must be caught.
 """
-import shutil, subprocess, sys, tempfile
+import re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
 
@@ -58,6 +62,23 @@ def kinds(out):
 
 
 errors = []
+
+
+def reuse_values_lines(text):
+    """(line number, line) of every non-comment line using --reuse-values."""
+    return [(n, l.strip()) for n, l in enumerate(text.splitlines(), 1)
+            if re.search(r"--reuse-values\b", l) and not l.lstrip().startswith("#")]
+
+
+planted = "# fine\nhm upgrade x y --reuse-values --set a=b\n"
+if [n for n, _ in reuse_values_lines(planted)] != [2]:
+    sys.exit("::error::self-test: a planted --reuse-values line in an e2e script was not caught; the gate is broken")
+scripts = sorted(Path("hack/e2e").glob("*.sh"))
+if not scripts:
+    sys.exit("::error::no hack/e2e/*.sh found (run from the repo root)")
+for script in scripts:
+    for n, line in reuse_values_lines(script.read_text()):
+        errors.append(f"{script}:{n}: `--reuse-values` in an e2e script (keep the arm's values in a file and pass -f): {line[:120]}")
 for chart, tags in CHARTS.items():
     rc, ref, err = render(chart, None)
     if rc != 0:
@@ -80,4 +101,4 @@ for e in errors:
     print(f"::error::{e}")
 if errors:
     sys.exit(1)
-print("Checked: each chart renders, with the same objects, under its previous releases' values (--reuse-values).")
+print(f"Checked: each chart renders, with the same objects, under its previous releases' values (--reuse-values); no e2e script ({len(scripts)}) uses --reuse-values.")

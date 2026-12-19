@@ -170,12 +170,32 @@ helm template op "$WK/operator" --set watchNamespaces=$NS --show-only templates/
   && kc apply --server-side -f "$WK/crds.yaml" > "$WK/crds.log" 2>&1 || { cat "$WK/crds.err"; tail -5 "$WK/crds.log"; die "keycloak CRDs"; }
 rm -rf "$WK/keycloak"; cp -r "$ROOT/helm/keycloak" "$WK/keycloak"; sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" "$WK/keycloak/Chart.yaml"; rm -f "$WK/keycloak/Chart.yaml.bak"
 P=db.cloudnativepg.backup.objectStore
-hm install keycloak "$WK/keycloak" -n "$NS" --set keycloak.ingress.enabled=false \
-  --set $P.enabled=true --set $P.destinationPath=s3://backups/keycloak \
-  --set $P.endpointURL=http://rustfs.$NS.svc:9000 --set $P.retentionPolicy=30d \
-  --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID \
-  --set $P.sidecar.checksumsWhenRequired=true \
-  --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
+# The arm's FULL values live in a file; every later upgrade passes the same file(s) plus a delta file (never --reuse-values,
+# which would mask chart defaults: hack/check-reuse-values.py).
+cat > "$WK/main.yaml" <<YAML
+keycloak:
+  ingress:
+    enabled: false
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        enabled: true
+        destinationPath: s3://backups/keycloak
+        endpointURL: http://rustfs.$NS.svc:9000
+        retentionPolicy: 30d
+        s3:
+          accessKeyId:
+            name: store-creds
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: store-creds
+            key: ACCESS_SECRET_KEY
+        sidecar:
+          checksumsWhenRequired: true
+YAML
+MV=(-f "$WK/main.yaml")
+hm install keycloak "$WK/keycloak" -n "$NS" "${MV[@]}" \
   > "$WK/kc.log" 2>&1 && pass "keycloak chart installed (objectStore enabled)" || { tail -20 "$WK/kc.log"; die "keycloak chart"; }
 # the checksum env must reach the plugin sidecar in the instance pod (documented workaround for stores that reject boto3 checksums)
 sidecar_env() { kc -n "$NS" get pod $DB-1 -o json | jq -e '[(.spec.containers[],.spec.initContainers[]?)|.env[]?|select(.name=="AWS_REQUEST_CHECKSUM_CALCULATION" and .value=="when_required")]|length>0'; }
@@ -262,8 +282,20 @@ RC=db.cloudnativepg.recovery
 SRC_IMG=$(kc -n "$NS" get cluster.postgresql.cnpg.io $DB -o jsonpath='{.status.image}')
 echo "EVIDENCE recovery.imageName from the main Cluster's status.image: $SRC_IMG"
 [ -n "$SRC_IMG" ] && pass "read the source image from status.image" || die "empty status.image"
-hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored --set $RC.imageName="$SRC_IMG" \
-  --set $RC.target.time="$T" --set $RC.archive.enabled=true > "$WK/kc-up1.log" 2>&1 \
+cat > "$WK/main-rec.yaml" <<YAML
+db:
+  cloudnativepg:
+    recovery:
+      enabled: true
+      clusterName: keycloak-db-restored
+      imageName: "$SRC_IMG"
+      target:
+        time: "$T"
+      archive:
+        enabled: true
+YAML
+MV+=(-f "$WK/main-rec.yaml")
+hm upgrade keycloak "$WK/keycloak" -n "$NS" "${MV[@]}" > "$WK/kc-up1.log" 2>&1 \
   && pass "helm upgrade with recovery.enabled and target.time" || { tail -20 "$WK/kc-up1.log"; die "helm upgrade (recovery)"; }
 waitfor 180 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "chart-rendered recovery Cluster Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
 [ "$(kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-restored -o jsonpath='{.spec.imageName}')" = "$SRC_IMG" ] && pass "the recovery Cluster runs the source's image" || fail "the recovery Cluster's image differs from the source's"
@@ -278,17 +310,28 @@ kc_db() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.spec.db.host,.spe
 [ "$(kc_db)" = "$DB-rw $DB-app $DB-app" ] && pass "Keycloak CR serves the main cluster (serve: main)" || fail "Keycloak CR db is [$(kc_db)] with serve main"
 
 step "serve: recovery, then back to main"
-hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.serve=recovery > "$WK/kc-up2.log" 2>&1 || { tail -20 "$WK/kc-up2.log"; die "helm upgrade (serve recovery)"; }
+printf 'db:\n  cloudnativepg:\n    serve: recovery\n' > "$WK/main-serve-rec.yaml"
+hm upgrade keycloak "$WK/keycloak" -n "$NS" "${MV[@]}" -f "$WK/main-serve-rec.yaml" > "$WK/kc-up2.log" 2>&1 || { tail -20 "$WK/kc-up2.log"; die "helm upgrade (serve recovery)"; }
 echo "EVIDENCE Keycloak CR db with serve=recovery: [$(kc_db)]"
 [ "$(kc_db)" = "keycloak-db-restored-rw keycloak-db-restored-app keycloak-db-restored-app" ] && pass "serve: recovery points the Keycloak CR at the recovery cluster (host and Secret)" || fail "serve recovery: [$(kc_db)]"
-hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.serve=main > "$WK/kc-up3.log" 2>&1 || { tail -20 "$WK/kc-up3.log"; die "helm upgrade (serve main)"; }
+printf 'db:\n  cloudnativepg:\n    serve: main\n' > "$WK/main-serve-main.yaml"
+hm upgrade keycloak "$WK/keycloak" -n "$NS" "${MV[@]}" -f "$WK/main-serve-main.yaml" > "$WK/kc-up3.log" 2>&1 || { tail -20 "$WK/kc-up3.log"; die "helm upgrade (serve main)"; }
 [ "$(kc_db)" = "$DB-rw $DB-app $DB-app" ] && pass "serve: main points it back" || fail "serve main again: [$(kc_db)]"
 
 step "promote the restored cluster to the main (the documented procedure)"
 # One upgrade: the restored Cluster's name becomes db.cloudnativepg.clusterName, recovery.* is switched off. The old main
 # drops out of the manifest and is KEPT (not deleted); the restored Cluster becomes the chart's main Cluster.
-hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.clusterName=keycloak-db-restored \
-  --set $RC.enabled=false --set $RC.archive.enabled=false --set db.cloudnativepg.serve=main > "$WK/kc-up4.log" 2>&1 \
+cat > "$WK/main-promote.yaml" <<YAML
+db:
+  cloudnativepg:
+    clusterName: keycloak-db-restored
+    serve: main
+    recovery:
+      enabled: false
+      archive:
+        enabled: false
+YAML
+hm upgrade keycloak "$WK/keycloak" -n "$NS" "${MV[@]}" -f "$WK/main-promote.yaml" > "$WK/kc-up4.log" 2>&1 \
   && pass "helm upgrade: clusterName=keycloak-db-restored, recovery off" || { tail -20 "$WK/kc-up4.log"; fail "promotion upgrade"; }
 waitfor 120 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "promoted Cluster Ready" || { kc -n "$NS" get cluster,pods; fail "promoted Cluster not Ready"; }
 R=$(rows keycloak-db-restored); echo "EVIDENCE promoted cluster rows: [$R]"
@@ -411,19 +454,36 @@ kc -n "$NS" get secret store-creds -o json | jq 'del(.metadata.uid,.metadata.res
   && pass "[existing] credential Secret store-creds copied (values not printed)" || die "[existing] copy of store-creds"
 xsql() { local c=$1; shift; kc -n $XN exec "$c-1" -c postgres -- psql -U postgres -d keycloak -v ON_ERROR_STOP=1 -At -c "$1"; }
 xrows() { xsql "$1" "select coalesce(string_agg(id, ',' order by id),'') from pitr_marker"; }
-hm install keycloak "$WK/keycloak" -n $XN --set keycloak.ingress.enabled=false > "$WK/kc-ex.log" 2>&1 \
+printf 'keycloak:\n  ingress:\n    enabled: false\n' > "$WK/ex-base.yaml"
+XV=(-f "$WK/ex-base.yaml")
+hm install keycloak "$WK/keycloak" -n $XN "${XV[@]}" > "$WK/kc-ex.log" 2>&1 \
   && pass "[existing] keycloak chart installed with objectStore OFF" || { tail -20 "$WK/kc-ex.log"; die "[existing] keycloak chart"; }
 waitfor 120 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[existing] CNPG cluster Ready (no object store)" || { kc -n $XN get cluster,pods; die "[existing] cluster not Ready"; }
 [ "$(kc -n $XN get cluster.postgresql.cnpg.io $DB -o jsonpath='{.spec.plugins}')" = "" ] && pass "[existing] control: the Cluster has no plugins before the upgrade" || fail "[existing] the Cluster already has plugins"
 xsql $DB "create table pitr_marker(id text primary key, at timestamptz default now())" >/dev/null
 xsql $DB "insert into pitr_marker(id) values ('A'),('B')" >/dev/null
 POD0=$(kc -n $XN get pod $DB-1 -o jsonpath='{.metadata.uid}')
-hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values \
-  --set $P.enabled=true --set $P.destinationPath=s3://backups/keycloak-existing \
-  --set $P.endpointURL=http://rustfs.$NS.svc:9000 --set $P.retentionPolicy=30d \
-  --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID \
-  --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
-  --set $P.sidecar.checksumsWhenRequired=true > "$WK/kc-ex-up.log" 2>&1 \
+cat > "$WK/ex-enable.yaml" <<YAML
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        enabled: true
+        destinationPath: s3://backups/keycloak-existing
+        endpointURL: http://rustfs.$NS.svc:9000
+        retentionPolicy: 30d
+        s3:
+          accessKeyId:
+            name: store-creds
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: store-creds
+            key: ACCESS_SECRET_KEY
+        sidecar:
+          checksumsWhenRequired: true
+YAML
+XV+=(-f "$WK/ex-enable.yaml")
+hm upgrade keycloak "$WK/keycloak" -n $XN "${XV[@]}" > "$WK/kc-ex-up.log" 2>&1 \
   && pass "[existing] helm upgrade: objectStore ON (scheduledBackup.immediate left on)" || { tail -20 "$WK/kc-ex-up.log"; die "[existing] enable upgrade"; }
 # record what the immediate Backup does until the instance pod is recreated (the operator rolls it to add the sidecar)
 SEEN=""; REPRO=no
@@ -444,7 +504,9 @@ echo "EVIDENCE [existing] REPRODUCTION (immediate Backup failing with 'requested
 echo "EVIDENCE [existing] ObjectStore status before an on-demand backup: $(kc -n $XN get objectstore.barmancloud.cnpg.io $STORE -o jsonpath='{.status}')"
 
 # the fix: an on-demand base backup through values, once archiving is on
-hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values --set "$P.onDemandBackups={after-enable}" > "$WK/kc-ex-od.log" 2>&1 \
+printf 'db:\n  cloudnativepg:\n    backup:\n      objectStore:\n        onDemandBackups:\n          - after-enable\n' > "$WK/ex-od.yaml"
+XV+=(-f "$WK/ex-od.yaml")
+hm upgrade keycloak "$WK/keycloak" -n $XN "${XV[@]}" > "$WK/kc-ex-od.log" 2>&1 \
   && pass "[existing] helm upgrade: onDemandBackups=[after-enable]" || { tail -20 "$WK/kc-ex-od.log"; die "[existing] onDemandBackups upgrade"; }
 OD=$DB-after-enable
 od_done() { [ "$(kc -n $XN get backup $OD -o jsonpath='{.status.phase}' 2>/dev/null)" = completed ]; }
@@ -468,7 +530,18 @@ x_archived() { local last; last=$(xsql $DB "select coalesce(last_archived_wal,''
 waitfor 60 x_archived && pass "[existing] WAL segment $XW (holding row D) archived" || die "[existing] WAL not archived"
 XIMG=$(kc -n $XN get cluster.postgresql.cnpg.io $DB -o jsonpath='{.status.image}')
 echo "EVIDENCE [existing] recovery target $XT, recovery.imageName $XIMG"
-hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored --set $RC.imageName="$XIMG" --set $RC.target.time="$XT" > "$WK/kc-ex-rec.log" 2>&1 \
+cat > "$WK/ex-rec.yaml" <<YAML
+db:
+  cloudnativepg:
+    recovery:
+      enabled: true
+      clusterName: keycloak-db-restored
+      imageName: "$XIMG"
+      target:
+        time: "$XT"
+YAML
+XV+=(-f "$WK/ex-rec.yaml")
+hm upgrade keycloak "$WK/keycloak" -n $XN "${XV[@]}" > "$WK/kc-ex-rec.log" 2>&1 \
   && pass "[existing] helm upgrade: recovery to $XT" || { tail -20 "$WK/kc-ex-rec.log"; die "[existing] recovery upgrade"; }
 waitfor 180 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "[existing] restored Cluster Ready" || { kc -n $XN get cluster,pods; die "[existing] restored Cluster not Ready"; }
 R=$(xrows keycloak-db-restored); echo "EVIDENCE [existing] PITR rows (target $XT): [$R]"
@@ -477,7 +550,8 @@ R=$(xrows keycloak-db-restored); echo "EVIDENCE [existing] PITR rows (target $XT
 # a Backup object is a request, not the data: deleting it must not make the store unrestorable
 kc -n $XN delete backup $OD >/dev/null && pass "[existing] deleted the Backup object $OD explicitly"
 kc -n $XN delete cluster.postgresql.cnpg.io keycloak-db-restored --wait=true --timeout=300s >/dev/null 2>&1
-hm upgrade keycloak "$WK/keycloak" -n $XN --reuse-values --set $RC.clusterName=keycloak-db-restored2 > "$WK/kc-ex-rec2.log" 2>&1 \
+printf 'db:\n  cloudnativepg:\n    recovery:\n      clusterName: keycloak-db-restored2\n' > "$WK/ex-rec2.yaml"
+hm upgrade keycloak "$WK/keycloak" -n $XN "${XV[@]}" -f "$WK/ex-rec2.yaml" > "$WK/kc-ex-rec2.log" 2>&1 \
   && pass "[existing] helm upgrade: recovery again, under a new name, after the Backup object was deleted" || { tail -20 "$WK/kc-ex-rec2.log"; fail "[existing] second recovery upgrade"; }
 waitfor 180 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored2 --timeout=5s && pass "[existing] second restored Cluster Ready" || { kc -n $XN get cluster,pods; fail "[existing] second restored Cluster not Ready"; }
 R=$(xrows keycloak-db-restored2 2>/dev/null); echo "EVIDENCE [existing] rows after the Backup object was deleted: [$R]"
@@ -533,18 +607,36 @@ LCFG=$(lockpy setup 2>"$WK/lock-setup.err") && pass "[lock] bucket 'locked' crea
 if [ -n "$LCFG" ]; then
 echo "EVIDENCE [lock] bucket Object Lock configuration: $LCFG"
 case "$LCFG" in *COMPLIANCE*) pass "[lock] default retention COMPLIANCE is set";; *) fail "[lock] default retention not as set: $LCFG";; esac
-hm install keycloak "$WK/keycloak" -n $LN --set keycloak.ingress.enabled=false \
-  --set $P.enabled=true --set $P.destinationPath=s3://locked/keycloak \
-  --set $P.endpointURL=http://rustfs.$NS.svc:9000 \
-  --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID \
-  --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
-  --set $P.sidecar.checksumsWhenRequired=true > "$WK/kc-lock.log" 2>&1 \
+cat > "$WK/lock-base.yaml" <<YAML
+keycloak:
+  ingress:
+    enabled: false
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        enabled: true
+        destinationPath: s3://locked/keycloak
+        endpointURL: http://rustfs.$NS.svc:9000
+        s3:
+          accessKeyId:
+            name: store-creds
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: store-creds
+            key: ACCESS_SECRET_KEY
+        sidecar:
+          checksumsWhenRequired: true
+YAML
+LV=(-f "$WK/lock-base.yaml")
+hm install keycloak "$WK/keycloak" -n $LN "${LV[@]}" > "$WK/kc-lock.log" 2>&1 \
   && pass "[lock] keycloak chart installed against the locked bucket" || { tail -20 "$WK/kc-lock.log"; die "[lock] keycloak chart"; }
 waitfor 120 kc -n $LN wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[lock] CNPG cluster Ready" || { kc -n $LN get cluster,pods; die "[lock] cluster not Ready"; }
 waitfor 60 kc -n $LN wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[lock] ContinuousArchiving True (WAL archiving accepted by the locked bucket)" || { fail "[lock] ContinuousArchiving not True"; kc -n $LN get cluster $DB -o jsonpath='{.status.conditions}'; echo; }
 lock_done() { kc -n $LN get backup -o json | jq -e '[.items[]|select(.spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
 waitfor 120 lock_done && pass "[lock] the immediate base backup completed on the locked bucket" || { kc -n $LN get backup -o wide; fail "[lock] no completed base backup on the locked bucket"; }
-hm upgrade keycloak "$WK/keycloak" -n $LN --reuse-values --set "$P.onDemandBackups={locked-od}" > "$WK/kc-lock-od.log" 2>&1 \
+printf 'db:\n  cloudnativepg:\n    backup:\n      objectStore:\n        onDemandBackups:\n          - locked-od\n' > "$WK/lock-od.yaml"
+hm upgrade keycloak "$WK/keycloak" -n $LN "${LV[@]}" -f "$WK/lock-od.yaml" > "$WK/kc-lock-od.log" 2>&1 \
   && pass "[lock] helm upgrade: onDemandBackups=[locked-od]" || { tail -20 "$WK/kc-lock-od.log"; fail "[lock] onDemandBackups upgrade"; }
 od_ok() { [ "$(kc -n $LN get backup $DB-locked-od -o jsonpath='{.status.phase}' 2>/dev/null)" = completed ]; }
 waitfor 120 od_ok && pass "[lock] the on-demand Backup completed on the locked bucket" || { kc -n $LN get backup $DB-locked-od -o yaml | tail -20; fail "[lock] on-demand Backup not completed"; }
