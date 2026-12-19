@@ -483,5 +483,96 @@ waitfor 180 kc -n $XN wait --for=condition=Ready cluster.postgresql.cnpg.io/keyc
 R=$(xrows keycloak-db-restored2 2>/dev/null); echo "EVIDENCE [existing] rows after the Backup object was deleted: [$R]"
 [ "$R" = "A,B,C" ] && pass "[existing] deleting the Backup object did not touch the stored base backup (restore still works)" || fail "[existing] rows after deleting the Backup object are [$R]"
 
+step "OBJECT LOCK: a bucket with a default retention (COMPLIANCE): backups and WAL archiving must not be refused"
+# Question: does barman-cloud (3.20.1, in the plugin sidecar) overwrite or delete an object younger than the bucket's retention? It PUTs
+# <server>/base/<backup_id>/backup.info twice (STARTED, then DONE). Object Lock needs a versioned bucket, where a PUT to an existing key
+# adds a version and is not refused; this arm records the versions and any AccessDenied/403 in the sidecar and plugin logs.
+# The S3 API sets a default retention in days (minimum 1), so retention cleanup itself is not exercised here.
+kc -n "$XN" delete cluster.postgresql.cnpg.io --all --wait=true --timeout=300s >/dev/null 2>&1   # free memory; explicit deletes
+LN=kc-lock
+kc create namespace $LN >/dev/null
+kc -n "$NS" get secret store-creds -o json | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.namespace,.metadata.ownerReferences,.metadata.managedFields)' | kc -n $LN apply -f - >/dev/null \
+  && pass "[lock] credential Secret store-creds copied (values not printed)" || die "[lock] copy of store-creds"
+python3 -m venv "$WK/venv" >/dev/null 2>&1 && "$WK/venv/bin/pip" install -q boto3==1.43.126 >"$WK/pip.log" 2>&1 && pass "[lock] boto3 1.43.126 (the plugin sidecar's version) installed for the bucket setup" || { tail -5 "$WK/pip.log"; die "[lock] boto3 install"; }
+kc -n "$NS" port-forward svc/rustfs 19000:9000 >"$WK/pf.log" 2>&1 &
+PF=$!
+sleep 5
+S3KEY=$(kc -n "$NS" get secret store-creds -o jsonpath='{.data.ACCESS_KEY_ID}' | base64 -d); S3SEC=$(kc -n "$NS" get secret store-creds -o jsonpath='{.data.ACCESS_SECRET_KEY}' | base64 -d)
+cat > "$WK/lock.py" <<'PY'
+import json, os, sys
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+c = boto3.client("s3", endpoint_url="http://127.0.0.1:19000", aws_access_key_id=os.environ["K"], aws_secret_access_key=os.environ["S"],
+                 region_name="us-east-1", config=Config(s3={"addressing_style": "path"}, request_checksum_calculation="when_required", response_checksum_validation="when_required"))
+cmd = sys.argv[1]
+if cmd == "setup":
+    c.create_bucket(Bucket="locked", ObjectLockEnabledForBucket=True)
+    c.put_object_lock_configuration(Bucket="locked", ObjectLockConfiguration={"ObjectLockEnabled": "Enabled", "Rule": {"DefaultRetention": {"Mode": "COMPLIANCE", "Days": 1}}})
+    print(json.dumps(c.get_object_lock_configuration(Bucket="locked")["ObjectLockConfiguration"]))
+elif cmd == "versions":
+    out = {}
+    for page in c.get_paginator("list_object_versions").paginate(Bucket="locked"):
+        for v in page.get("Versions", []):
+            out.setdefault(v["Key"], []).append(v["VersionId"])
+    print(json.dumps(out))
+elif cmd == "retention":
+    key, vid = sys.argv[2], sys.argv[3]
+    r = c.get_object_retention(Bucket="locked", Key=key, VersionId=vid)["Retention"]
+    print(r["Mode"], r["RetainUntilDate"])
+elif cmd == "delete-version":
+    key, vid = sys.argv[2], sys.argv[3]
+    try:
+        c.delete_object(Bucket="locked", Key=key, VersionId=vid)
+        print("DELETED")
+    except ClientError as e:
+        print("REFUSED " + e.response["Error"]["Code"])
+PY
+lockpy() { K="$S3KEY" S="$S3SEC" "$WK/venv/bin/python" "$WK/lock.py" "$@"; }
+LCFG=$(lockpy setup 2>"$WK/lock-setup.err") && pass "[lock] bucket 'locked' created with Object Lock and default retention" || { cat "$WK/lock-setup.err"; kill $PF 2>/dev/null; fail "[lock] RustFS refused the Object Lock bucket setup (see above): the arm cannot run on this store"; LCFG=""; }
+if [ -n "$LCFG" ]; then
+echo "EVIDENCE [lock] bucket Object Lock configuration: $LCFG"
+case "$LCFG" in *COMPLIANCE*) pass "[lock] default retention COMPLIANCE is set";; *) fail "[lock] default retention not as set: $LCFG";; esac
+hm install keycloak "$WK/keycloak" -n $LN --set keycloak.ingress.enabled=false \
+  --set $P.enabled=true --set $P.destinationPath=s3://locked/keycloak \
+  --set $P.endpointURL=http://rustfs.$NS.svc:9000 \
+  --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID \
+  --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
+  --set $P.sidecar.checksumsWhenRequired=true > "$WK/kc-lock.log" 2>&1 \
+  && pass "[lock] keycloak chart installed against the locked bucket" || { tail -20 "$WK/kc-lock.log"; die "[lock] keycloak chart"; }
+waitfor 120 kc -n $LN wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[lock] CNPG cluster Ready" || { kc -n $LN get cluster,pods; die "[lock] cluster not Ready"; }
+waitfor 60 kc -n $LN wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[lock] ContinuousArchiving True (WAL archiving accepted by the locked bucket)" || { fail "[lock] ContinuousArchiving not True"; kc -n $LN get cluster $DB -o jsonpath='{.status.conditions}'; echo; }
+lock_done() { kc -n $LN get backup -o json | jq -e '[.items[]|select(.spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
+waitfor 120 lock_done && pass "[lock] the immediate base backup completed on the locked bucket" || { kc -n $LN get backup -o wide; fail "[lock] no completed base backup on the locked bucket"; }
+hm upgrade keycloak "$WK/keycloak" -n $LN --reuse-values --set "$P.onDemandBackups={locked-od}" > "$WK/kc-lock-od.log" 2>&1 \
+  && pass "[lock] helm upgrade: onDemandBackups=[locked-od]" || { tail -20 "$WK/kc-lock-od.log"; fail "[lock] onDemandBackups upgrade"; }
+od_ok() { [ "$(kc -n $LN get backup $DB-locked-od -o jsonpath='{.status.phase}' 2>/dev/null)" = completed ]; }
+waitfor 120 od_ok && pass "[lock] the on-demand Backup completed on the locked bucket" || { kc -n $LN get backup $DB-locked-od -o yaml | tail -20; fail "[lock] on-demand Backup not completed"; }
+# WAL archiving after the base backups too: write, switch, wait for the archiver
+kc -n $LN exec $DB-1 -c postgres -- psql -U postgres -d keycloak -At -c "create table lock_t(i int); insert into lock_t values (1); select pg_switch_wal()" >/dev/null 2>&1
+sleep 20
+echo "EVIDENCE [lock] pg_stat_archiver: $(kc -n $LN exec $DB-1 -c postgres -- psql -U postgres -d keycloak -At -c "select archived_count, failed_count, coalesce(last_failed_wal,'-') from pg_stat_archiver" 2>&1)"
+echo "EVIDENCE [lock] Backups: $(kc -n $LN get backup -o json | jq -r '[.items[]|"\(.metadata.name) phase=\(.status.phase // "-") error=\(.status.error // "-")"]|sort|join(" | ")')"
+echo "EVIDENCE [lock] ObjectStore status: $(kc -n $LN get objectstore.barmancloud.cnpg.io $STORE -o jsonpath='{.status}')"
+VERS=$(lockpy versions)
+BI=$(echo "$VERS" | jq -r 'to_entries|map(select(.key|endswith("/backup.info")))|map("\(.key|split("/")[-2]) versions=\(.value|length)")|join(" ")')
+echo "EVIDENCE [lock] backup.info versions per backup: $BI"
+echo "EVIDENCE [lock] objects in the bucket: $(echo "$VERS" | jq 'length'), WAL objects: $(echo "$VERS" | jq '[keys[]|select(contains("/wals/"))]|length')"
+echo "$BI" | grep -q 'versions=[2-9]' && echo "EVIDENCE [lock] backup.info was written twice per backup (STARTED, then DONE) and the locked bucket accepted the second PUT" || echo "NOTE [lock] backup.info shows a single version: $BI"
+# control: the lock is real: deleting a specific object version is refused
+CK=$(echo "$VERS" | jq -r 'keys[]|select(endswith("/backup.info"))' | head -1); CV=$(echo "$VERS" | jq -r --arg k "$CK" '.[$k][0]')
+echo "EVIDENCE [lock] retention of $CK: $(lockpy retention "$CK" "$CV" 2>&1)"
+DR=$(lockpy delete-version "$CK" "$CV" 2>&1); echo "EVIDENCE [lock] control: delete of a locked object version -> $DR"
+case "$DR" in REFUSED*) pass "[lock] control: the bucket really refuses to delete a version inside the retention";; *) fail "[lock] control: a locked object version was deleted ($DR): the lock is not effective, this arm proves nothing";; esac
+kill $PF 2>/dev/null
+SC="$WK/lock-sidecar.log"; : > "$SC"
+kc -n $LN logs $DB-1 --all-containers --prefix --tail=-1 >> "$SC" 2>&1
+kc -n cnpg-system logs deploy/plugin-barman-cloud --tail=-1 >> "$SC" 2>&1
+cp "$SC" "$OUT/lock-sidecar.log"
+BAD=$(grep -c -i -E 'AccessDenied|[( ]403[) ,:]|Forbidden|ObjectLock|Object Lock' "$SC")
+echo "EVIDENCE [lock] sidecar and plugin log lines matching AccessDenied|403|Forbidden|Object Lock: $BAD"
+[ "$BAD" = 0 ] && pass "[lock] no AccessDenied/403 in the sidecar or plugin logs" || { grep -i -E 'AccessDenied|[( ]403[) ,:]|Forbidden|ObjectLock|Object Lock' "$SC" | head -10 | cut -c1-300 | sed 's/^/LOCKLOG /'; fail "[lock] the sidecar or plugin logged an access error against the locked bucket"; }
+fi
+
 echo; echo "RESULT fails=$FAILS $(now)"
 exit "$FAILS"
