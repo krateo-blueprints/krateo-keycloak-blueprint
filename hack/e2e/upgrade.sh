@@ -319,6 +319,7 @@ echo "ROLLBACK-RECIPE helm upgrade keycloak $REG/keycloak --version $PREV_CHART_
 echo "ROLLBACK-RECIPE # rollback-values.yaml (the whole difference):"
 sed 's/^/ROLLBACK-RECIPE   /' "$WK/rollback-values.yaml"
 echo "ROLLBACK-RECIPE # T_PRE is a time AFTER a completed base backup and BEFORE the upgrade; the source defaults to the chart's own ObjectStore and serverName ($DB)."
+echo "ROLLBACK-RECIPE # TODO: when the chart has db.cloudnativepg.recovery.imageName (CNPG 1.31 clusters), set it in rollback-values.yaml to the PostgreSQL image of the main Cluster."
 echo "ROLLBACK-RECIPE end"
 hm upgrade keycloak-operator "$REG/keycloak-operator" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/op-values.yaml" > "$WK/op3.log" 2>&1 \
   && pass "helm upgrade keycloak-operator back to the released $PREV_CHART_VERSION" || { tail -20 "$WK/op3.log"; die "operator downgrade"; }
