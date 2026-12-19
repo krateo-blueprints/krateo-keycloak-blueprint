@@ -11,6 +11,20 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — backups: a recovery-only object store (restore from a copy); moving the destination
+
+**keycloak**: `db.cloudnativepg.recovery.source.store` renders a second, recovery-only `ObjectStore`
+`<clusterName>-recovery-source` (own destination, credentials, optional ExternalSecret, checksum passthrough) and makes
+`recovery.source.objectStore` default to it, for a restore from a copy of the archive in another bucket (e.g. a write-once,
+retention-locked one filled by an external job that copies only completed backups and WAL; barman cannot archive there itself).
+It has no retention, schedule or compression keys and is never in a Cluster's `spec.plugins`: plugin-barman-cloud v0.16.0 runs
+retention only for the archiving store, and a restore needs only read access to the recovery source (`backup-list`,
+`wal-restore`, `restore`; the one writing command, `check-wal-archive`, runs only against the archiving store). Credential
+validation moved into one shared helper (`keycloak.objectStoreCredentials`), so the archiving and the recovery-only store
+refuse the same things with the same messages; every render with the new keys off is byte-identical to 0.9.0. e2e-backups
+gained two arms (`hack/e2e/backups-copy.sh`): the destination moved on a live cluster (measured, README), and a PITR restore
+from a copy through a read-only S3 identity, with controls (a copy missing the WAL or `backup.info` fails loudly).
+
 ## 2026-12-19 — backups: on-demand base backups; enabling on an existing cluster
 
 **keycloak**: `db.cloudnativepg.backup.objectStore.onDemandBackups` (list of names, default empty) renders one kept

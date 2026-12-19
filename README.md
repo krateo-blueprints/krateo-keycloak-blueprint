@@ -298,6 +298,75 @@ The same, by hand without values, is a recovery `Cluster` with `bootstrap.recove
 `serverName: <the source's serverName>`, plus `recoveryTarget.targetTime`, and an explicit `spec.imageName` (the source's image, as above); the CI job
 `e2e-backups` does that too and asserts the rows.
 
+### Restoring from a copy in another bucket
+
+Archiving writes to one bucket (the staging bucket, `db.cloudnativepg.backup.objectStore`). Some operators copy only
+COMPLETED base backups and their WAL, once and write-once, into a second bucket whose retention lock stops any object being
+replaced or deleted (barman cannot archive there directly: it writes `base/<id>/backup.info` twice). A restore then has to
+read the locked copy. Set `db.cloudnativepg.recovery.source.store` and the chart renders a second, recovery-only
+`ObjectStore` `<clusterName>-recovery-source` with its own destination and credentials, and the recovery Cluster reads from it:
+
+```yaml
+db:
+  cloudnativepg:
+    backup:
+      objectStore:            # unchanged: archiving keeps going to the staging bucket
+        enabled: true
+        destinationPath: s3://staging-bucket/keycloak
+        # ... credentials as before
+    recovery:
+      enabled: true
+      clusterName: keycloak-db-restored
+      imageName: <the source's image, kubectl get cluster <clusterName> -o jsonpath='{.status.image}'>
+      target:
+        time: "2026-01-01T12:00:00+00:00"
+      source:
+        serverName: keycloak-db      # the folder of the copied Cluster; empty = clusterName
+        store:
+          enabled: true
+          destinationPath: s3://locked-copy-bucket/keycloak
+          endpointURL: https://store.example.invalid
+          s3:
+            accessKeyId:
+              name: restore-credentials
+              key: ACCESS_KEY_ID
+            secretAccessKey:
+              name: restore-credentials
+              key: ACCESS_SECRET_KEY
+```
+
+The keys, for installers: `db.cloudnativepg.recovery.source.store.enabled`, `.destinationPath`, `.endpointURL`,
+`.s3AddressingStyle`, `.s3.{accessKeyId,secretAccessKey,region}` (Secret references), `.google.{applicationCredentials,gkeEnvironment}`,
+`.externalSecret.*` (the same option as the archiving store, producing `<clusterName>-recovery-source-credentials`) and
+`.sidecar.checksumsWhenRequired`. The folder inside the bucket stays `recovery.source.serverName`. When the store is enabled,
+`recovery.source.objectStore` defaults to it; naming a different ObjectStore there is refused (naming the store's own name is
+accepted). The store needs `recovery.enabled`.
+
+What it is NOT: it has no `retentionPolicy`, no schedule, no WAL or data compression keys (the schema refuses them) and it is
+only ever referenced from the recovery Cluster's `externalClusters`, never from a Cluster's `spec.plugins`, so the plugin
+neither archives to it nor expires anything in it (plugin-barman-cloud v0.16.0: retention runs only for the ObjectStore a
+Cluster's archiving `spec.plugins` entry names, `internal/cnpgi/instance/retention.go:83-104`, which reads
+`config.NewFromCluster(cluster)` and fetches `GetBarmanObjectKey()`, the archiving store, not the recovery one).
+
+**Read-only credentials are enough.** On a restore the plugin runs, against the recovery source only, `barman-cloud-backup-list`
+(`barman-cloud` v0.7.0 `pkg/command/backuplist.go:104`, called at `restore.go:391`), `barman-cloud-wal-restore` for the backup's first WAL
+(`internal/cnpgi/restore/restore.go:212-243`), `barman-cloud-restore`
+(`restore.go:169-196`) and then `barman-cloud-wal-restore` for every WAL PostgreSQL asks for
+(`internal/cnpgi/common/wal.go:291-308`: no current primary yet = the recovery store). In barman 3.20.1
+(`src/barman/clients/cloud_backup_list.py`, `cloud_restore.py`, `cloud_walrestore.py`) none calls `setup_bucket()` (which can
+create the bucket) or uploads anything. The one command that can write is `barman-cloud-check-wal-archive`
+(`cloud_check_wal_archive.py:58` calls `cloud_interface.setup_bucket()`, i.e. CreateBucket if the bucket is missing), and the
+plugin runs it only against the Cluster's ARCHIVING store (`restore.go:105-117` and `249-297`, only when the recovery Cluster
+itself archives: `recovery.archive.enabled`), never against the recovery source. So grant the restore identity `s3:GetObject`,
+`s3:ListBucket` and `s3:GetBucketLocation` on the copy bucket and nothing else. The CI job `e2e-backups` restores with exactly
+such an identity (created in RustFS through its admin API), proves it cannot write, and asserts the bucket listing is unchanged
+after the restore.
+
+**Copying a backup.** Copy the objects of one completed backup, `<serverName>/base/<backup-id>/`, with `backup.info` LAST (a
+copy interrupted before it is not a backup: the catalog entry is what makes it one), and the whole `<serverName>/wals/` tree,
+keeping the keys unchanged. A restore from a copy that lacks the first WAL the backup needs, or lacks `backup.info`, FAILS
+LOUDLY and never produces a half-restored Cluster; CI asserts both (`first needed WAL`, `no target backup found`).
+
 ## Examples
 
 - [examples/minimal-server](examples/minimal-server/README.md) — the smallest complete

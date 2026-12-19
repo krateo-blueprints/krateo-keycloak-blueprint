@@ -5,7 +5,7 @@
    identical to the render with the whole `objectStore`, `recovery` and `serve` keys ABSENT from values (what an
    upgrade with --reuse-values from an older release gives). Also with recovery.* set but not enabled.
    POSITIVE CONTROL: the enabled render differs from the absent-keys render.
-2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.8.0) every render with
+2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.9.0) every render with
    externalSecret off is byte-identical: the default, objectStore enabled (s3), with recovery, with the checksum and
    addressing passthroughs. POSITIVE CONTROLS: a render with one value changed differs from the release's, and an
    ExternalSecret render differs from it.
@@ -19,6 +19,15 @@
    no remote key, gkeEnvironment, without objectStore.enabled, a literal value, the ExternalSecret kind not served).
 5. EXTERNALSECRET RENDERS. One ExternalSecret <cluster>-objectstore-credentials (v1, Owner, keep, key and property mapped), the
    ObjectStore pointing at the Secret it produces; google variant; none when off.
+
+6. RECOVERY-ONLY STORE (recovery.source.store). Off = nothing rendered (also with the keys set but not enabled, and the whole
+   `store` key absent); the recovery renders without it stay byte-identical to BASE_TAG. On: ONE extra ObjectStore
+   <cluster>-recovery-source (+ the ExternalSecret when asked), the recovery Cluster reads from it, the main ObjectStore,
+   ScheduledBackup and Cluster are unchanged, the store has no retentionPolicy / wal / data / schedule, and no Cluster has it in
+   spec.plugins (never archives). Refusals: without recovery.enabled, a conflicting explicit source.objectStore, no destination,
+   no or two credential kinds, a literal secret, the retention / wal / data keys, the ExternalSecret rules, a missing kind.
+   MUTATION CONTROLS: a chart whose recovery Cluster ignores the store, and one whose store renders a retentionPolicy, are
+   each caught by the same checks.
 
 Usage: hack/check-object-store-backups.py [BASE_TAG]   (repo root; needs helm, git, pyyaml; tags fetched)
 """
@@ -41,6 +50,14 @@ S3 = [
     "--set", P + "s3.secretAccessKey.name=creds", "--set", P + "s3.secretAccessKey.key=SECRET",
 ]
 IMG = "ghcr.io/example/postgresql:18.6-system-trixie"
+Q = R + "source.store."
+STORE = [
+    "--set", Q + "enabled=true",
+    "--set", Q + "destinationPath=s3://example-copy/kc",
+    "--set", Q + "endpointURL=http://copy.example.invalid:9000",
+    "--set", Q + "s3.accessKeyId.name=copy-creds", "--set", Q + "s3.accessKeyId.key=ID",
+    "--set", Q + "s3.secretAccessKey.name=copy-creds", "--set", Q + "s3.secretAccessKey.key=SECRET",
+]
 REC = ["--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored", "--set", R + "imageName=" + IMG]
 errors = []
 
@@ -91,6 +108,40 @@ def keys_absent(work, chart):
     return dst
 
 
+def check_store(chart, label):
+    """The recovery-only store checks; returns the list of problems (used for the chart and for the mutants)."""
+    bad = []
+    rc, t, err = render(chart, *REC, *STORE, "--set", R + "target.time=2026-01-01T12:00:00+00:00")
+    if rc:
+        return [f"{label}: render failed: {err[:200]}"]
+    d = docs(t)
+    stores = [x for x in d if x["kind"] == "ObjectStore"]
+    if [x["metadata"]["name"] for x in stores] != ["keycloak-db-recovery-source"]:
+        return [f"{label}: ObjectStores are {[x['metadata']['name'] for x in stores]}"]
+    st = stores[0]
+    spec = st["spec"]
+    if "retentionPolicy" in spec or "retentionPolicy" in str(spec):
+        bad.append(f"{label}: the recovery-only store renders a retentionPolicy")
+    cfg = spec["configuration"]
+    if set(cfg) - {"destinationPath", "endpointURL", "s3Credentials"} or "wal" in cfg or "data" in cfg:
+        bad.append(f"{label}: unexpected keys in the store configuration: {sorted(cfg)}")
+    if cfg.get("destinationPath") != "s3://example-copy/kc" or cfg["s3Credentials"]["secretAccessKey"] != {"name": "copy-creds", "key": "SECRET"}:
+        bad.append(f"{label}: store destination/credentials wrong: {cfg}")
+    if st["metadata"].get("annotations") != KEEP:
+        bad.append(f"{label}: the store lacks keep")
+    rec = find(d, "Cluster", "keycloak-db-restored")
+    if rec["spec"]["externalClusters"][0]["plugin"]["parameters"] != {"barmanObjectName": "keycloak-db-recovery-source", "serverName": "keycloak-db"}:
+        bad.append(f"{label}: the recovery Cluster does not read from the store: {rec['spec']['externalClusters']}")
+    if "plugins" in rec["spec"]:
+        bad.append(f"{label}: the recovery Cluster archives")
+    for x in d:
+        if x["kind"] == "Cluster" and "keycloak-db-recovery-source" in str(x["spec"].get("plugins", "")):
+            bad.append(f"{label}: a Cluster archives to the recovery-only store")
+    if [x for x in d if x["kind"] in ("ScheduledBackup", "Backup")]:
+        bad.append(f"{label}: a backup object rendered for a recovery-only store")
+    return bad
+
+
 def expect_fail(chart, label, needle, *args, api=True):
     rc, _, err = render(chart, *args, api=api)
     if rc == 0:
@@ -100,7 +151,7 @@ def expect_fail(chart, label, needle, *args, api=True):
 
 
 work = Path(tempfile.mkdtemp(prefix="osbk-"))
-tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.8.0"
+tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.9.0"
 try:
     chart = stamped("helm/keycloak", str(work / "head"))
     absent = keys_absent(work, chart)
@@ -129,6 +180,8 @@ try:
     cases = {
         "objectStore s3": S3,
         "passthroughs": [*S3, "--set", P + "sidecar.checksumsWhenRequired=true", "--set", P + "s3AddressingStyle=path"],
+        "recovery": [*S3, *REC, "--set", R + "target.time=2026-01-01T12:00:00+00:00"],
+        "recovery + archive": [*S3, *REC, "--set", R + "archive.enabled=true"],
     }
     for label, extra in cases.items():
         rch, th, eh = render(chart, *extra)
@@ -326,8 +379,100 @@ try:
     rc, _, err = render(chart, *ESBASE, *ESS3, api="barman")
     if "--api-versions " + ES_API not in err:
         errors.append("the missing ExternalSecret kind message lacks the --api-versions hint")
+    # 6. the recovery-only store
+    bad = check_store(chart, "recovery-only store")
+    errors.extend(bad)
+    # main objects are the same with and without the store
+    rc, with_store, err = render(chart, *S3, *REC, *STORE)
+    rc2, without, err2 = render(chart, *S3, *REC)
+    if rc or rc2:
+        errors.append(f"store render failed: {err[:150]} {err2[:150]}")
+    else:
+        a, b = docs(with_store), docs(without)
+        for kind, nm in (("ObjectStore", "keycloak-db-objectstore"), ("ScheduledBackup", "keycloak-db-objectstore"), ("Cluster", "keycloak-db")):
+            if find(a, kind, nm) != find(b, kind, nm):
+                errors.append(f"enabling the recovery-only store changed {kind}/{nm}")
+        extra = [(x["kind"], x["metadata"]["name"]) for x in a if (x["kind"], x["metadata"]["name"]) not in [(y["kind"], y["metadata"]["name"]) for y in b]]
+        if extra != [("ObjectStore", "keycloak-db-recovery-source")]:
+            errors.append(f"the store adds {extra}, expected exactly the ObjectStore")
+        if find(a, "Cluster", "keycloak-db-restored")["spec"]["externalClusters"] == find(b, "Cluster", "keycloak-db-restored")["spec"]["externalClusters"]:
+            errors.append("positive control (6): the recovery Cluster reads from the same store with and without recovery.source.store")
+    # the store alone (no archiving ObjectStore) is a complete source
+    rc, only, err = render(chart, *REC, *STORE)
+    if rc or find(docs(only), "ObjectStore", "keycloak-db-objectstore") or not find(docs(only), "ObjectStore", "keycloak-db-recovery-source"):
+        errors.append(f"the store without backup.objectStore did not render alone: {err[:150]}")
+    # the store keys absent, set but off: nothing
+    rc, off, err = render(chart, *S3, *REC, "--set", Q + "destinationPath=s3://x/y")
+    if rc or off != without:
+        errors.append("recovery.source.store keys set but not enabled change the render")
+    # an explicit source.objectStore equal to the store's name is accepted
+    rc, eq, err = render(chart, *REC, *STORE, "--set", R + "source.objectStore=keycloak-db-recovery-source")
+    if rc:
+        errors.append(f"source.objectStore equal to the store's own name was refused: {err[:150]}")
+    # passthroughs, google, ExternalSecret
+    rc, ck, err = render(chart, *REC, *STORE, "--set", Q + "sidecar.checksumsWhenRequired=true", "--set", Q + "s3AddressingStyle=path")
+    ob = find(docs(ck), "ObjectStore", "keycloak-db-recovery-source") if rc == 0 else None
+    env = {e["name"]: e["value"] for e in ob["spec"]["instanceSidecarConfiguration"]["env"]} if ob else {}
+    if env != {"AWS_REQUEST_CHECKSUM_CALCULATION": "when_required", "AWS_RESPONSE_CHECKSUM_VALIDATION": "when_required"} or ob["spec"]["configuration"].get("s3AddressingStyle") != "path":
+        errors.append(f"store passthroughs wrong: {env} {err[:120]}")
+    rc, go, err = render(chart, *REC, "--set", Q + "enabled=true", "--set", Q + "destinationPath=gs://example-copy/kc", "--set", Q + "google.gkeEnvironment=true")
+    if rc or "gkeEnvironment: true" not in go:
+        errors.append(f"store google variant did not render: {err[:150]}")
+    QE = Q + "externalSecret."
+    QES = ["--set", Q + "enabled=true", "--set", Q + "destinationPath=s3://example-copy/kc", "--set", QE + "enabled=true", "--set", QE + "secretStoreRef.name=example-store",
+           "--set", QE + "s3.accessKeyId.key=example/copy", "--set", QE + "s3.accessKeyId.property=access_key",
+           "--set", QE + "s3.secretAccessKey.key=example/copy", "--set", QE + "s3.secretAccessKey.property=secret_key"]
+    rc, qe, err = render(chart, *REC, *QES)
+    d = docs(qe) if rc == 0 else []
+    es, ob = find(d, "ExternalSecret"), find(d, "ObjectStore", "keycloak-db-recovery-source")
+    qn = "keycloak-db-recovery-source-credentials"
+    if not es or es["metadata"]["name"] != qn or es["metadata"].get("annotations") != KEEP or es["spec"]["target"] != {"name": qn, "creationPolicy": "Owner"} \
+            or es["spec"]["data"] != [{"secretKey": "ACCESS_KEY_ID", "remoteRef": {"key": "example/copy", "property": "access_key"}},
+                                      {"secretKey": "ACCESS_SECRET_KEY", "remoteRef": {"key": "example/copy", "property": "secret_key"}}] \
+            or not ob or ob["spec"]["configuration"]["s3Credentials"] != {"accessKeyId": {"name": qn, "key": "ACCESS_KEY_ID"}, "secretAccessKey": {"name": qn, "key": "ACCESS_SECRET_KEY"}}:
+        errors.append(f"store ExternalSecret variant wrong: {es} {err[:150]}")
+    # refusals
+    QB = ["--set", Q + "enabled=true", "--set", Q + "destinationPath=s3://example-copy/kc"]
+    expect_fail(chart, "store without recovery.enabled", "store.enabled needs db.cloudnativepg.recovery.enabled", *STORE)
+    expect_fail(chart, "store conflicts with an explicit source.objectStore", "conflicts with db.cloudnativepg.recovery.source.store.enabled", *REC, *STORE, "--set", R + "source.objectStore=elsewhere")
+    expect_fail(chart, "store without destinationPath", "destinationPath is required", *REC, "--set", Q + "enabled=true")
+    expect_fail(chart, "store without credentials", "no credentials given", *REC, *QB)
+    expect_fail(chart, "store with two credential kinds", "more than one credential kind", *REC, *STORE, "--set", Q + "google.gkeEnvironment=true")
+    expect_fail(chart, "store literal secret", "values don't meet the specifications of the schema", *REC, *QB, "--set", Q + "s3.secretAccessKey=literal")
+    expect_fail(chart, "store literal secret, schema skipped", "recovery.source.store.s3.secretAccessKey must be a Secret reference", *REC, *QB, "--set", Q + "s3.secretAccessKey=literal", SK)
+    expect_fail(chart, "store scheme mismatch", "recovery.source.store.google credentials need a destinationPath starting with gs://", *REC, *QB, "--set", Q + "google.gkeEnvironment=true")
+    expect_fail(chart, "store retentionPolicy", "additional properties 'retentionPolicy'", *REC, *STORE, "--set", Q + "retentionPolicy=30d")
+    expect_fail(chart, "store wal compression", "additional properties 'wal'", *REC, *STORE, "--set", Q + "wal.compression=gzip")
+    expect_fail(chart, "store schedule", "additional properties 'scheduledBackup'", *REC, *STORE, "--set", Q + "scheduledBackup.schedule=0 0 2 * * *")
+    expect_fail(chart, "store serverName (belongs to source.serverName)", "additional properties 'serverName'", *REC, *STORE, "--set", Q + "serverName=x")
+    expect_fail(chart, "store ES without store.enabled", "externalSecret.enabled needs db.cloudnativepg.recovery.source.store.enabled", "--set", QE + "enabled=true", "--set", QE + "secretStoreRef.name=s")
+    expect_fail(chart, "store ES + inline reference", "recovery.source.store.externalSecret.enabled produces the credential Secret itself", *REC, *QES, "--set", Q + "s3.accessKeyId.name=a", "--set", Q + "s3.accessKeyId.key=b")
+    expect_fail(chart, "store ES without secretStoreRef.name", "recovery.source.store.externalSecret.secretStoreRef.name is required", *REC, *QB, "--set", QE + "enabled=true", "--set", QE + "s3.accessKeyId.key=a", "--set", QE + "s3.secretAccessKey.key=a")
+    expect_fail(chart, "store: missing ObjectStore kind", "recovery.source.store.enabled needs the kind ObjectStore", *REC, *STORE, api=False)
+    expect_fail(chart, "store: external provider", "recovery.source.store.enabled applies only to db.provider=cloudnativepg", *REC, *STORE, "--set", "db.provider=external", "--set", "db.secret.password=pinned")
+    expect_fail(chart, "store: ES kind not served", "recovery.source.store.externalSecret.enabled needs the kind ExternalSecret", *REC, *QES, api="barman")
+    expect_fail(chart, "store: archive.enabled still needs the main store", "archive.enabled archives to this chart's ObjectStore", *REC, *STORE, "--set", R + "archive.enabled=true")
+    # mutation controls: the same checks must catch a chart that is wrong
+    for label, edit in (
+        ("a recovery Cluster that ignores the store", lambda t: t.replace('{{ $srcStore = printf "%s-recovery-source" $main }}', '')),
+        ("a store that renders a retentionPolicy", None),
+    ):
+        mut = stamped(chart, str(work / "mutant"))
+        if edit:
+            p = Path(mut) / "templates" / "cluster-recovery-cnpg.yaml"
+            before = p.read_text(); p.write_text(edit(before))
+            if p.read_text() == before:
+                errors.append(f"mutation control ({label}): the edit did not change the template")
+        else:
+            p = Path(mut) / "templates" / "objectstore-recovery-source-cnpg.yaml"
+            before = p.read_text(); p.write_text(before.replace("  configuration:\n", "  retentionPolicy: 30d\n  configuration:\n", 1))
+            if p.read_text() == before:
+                errors.append(f"mutation control ({label}): the edit did not change the template")
+        if not check_store(mut, label):
+            errors.append(f"mutation control ({label}): the store checks did not catch it")
+        shutil.rmtree(mut)
     # control: the valid renders are not refused
-    for label, extra in (("objectStore", S3), ("recovery", [*S3, *REC]), ("externalSecret", [*ESBASE, *ESS3])):
+    for label, extra in (("objectStore", S3), ("recovery", [*S3, *REC]), ("externalSecret", [*ESBASE, *ESS3]), ("recovery-only store", [*REC, *STORE])):
         rc, _, _ = render(chart, *extra)
         if rc:
             errors.append(f"control: the valid {label} render was refused")

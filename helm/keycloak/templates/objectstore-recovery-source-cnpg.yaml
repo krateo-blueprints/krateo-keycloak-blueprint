@@ -1,0 +1,133 @@
+{{- /*
+Opt-in recovery-only ObjectStore (db.cloudnativepg.recovery.source.store): a second ObjectStore, <clusterName>-recovery-source,
+with its own destination and credentials, that the recovery Cluster reads (cluster-recovery-cnpg.yaml). For a restore from a
+COPY of the archive in another bucket. It is only ever referenced from the recovery Cluster's externalClusters, never from a
+Cluster's spec.plugins, so the plugin neither archives to it nor runs retention on it, and it has no retentionPolicy, no
+schedule and no compression keys. The ObjectStore and the optional ExternalSecret are kept like the main ones. Read with dig,
+so an upgrade with --reuse-values from a release without the keys renders nothing.
+Credential validation is the same as the archiving ObjectStore's (keycloak.objectStoreCredentials).
+*/ -}}
+{{- $cnpg := .Values.db.cloudnativepg | default dict }}
+{{- $rec := dig "recovery" dict $cnpg }}
+{{- $os := dig "source" "store" dict $rec }}
+{{- $pfx := "db.cloudnativepg.recovery.source.store" }}
+{{- if and (not $os.enabled) (dig "externalSecret" "enabled" false $os) }}
+{{- fail (printf "%s.externalSecret.enabled needs %s.enabled (the ExternalSecret produces the recovery-only object store's credential Secret)" $pfx $pfx) }}
+{{- end }}
+{{- if $os.enabled }}
+{{- if ne .Values.db.provider "cloudnativepg" }}
+{{- fail (printf "%s.enabled applies only to db.provider=cloudnativepg" $pfx) }}
+{{- end }}
+{{- if not $rec.enabled }}
+{{- fail (printf "%s.enabled needs db.cloudnativepg.recovery.enabled: the recovery-only object store is read by the recovery Cluster, and nothing else" $pfx) }}
+{{- end }}
+{{- $api := "barmancloud.cnpg.io/v1/ObjectStore" }}
+{{- if not (.Capabilities.APIVersions.Has $api) }}
+{{- fail (printf "%s.enabled needs the kind ObjectStore (%s), which this cluster does not serve: install the CloudNativePG barman-cloud plugin (plugin-barman-cloud >= 0.16.0, in the CloudNativePG operator's namespace; it needs cert-manager) first. For an offline render (helm template) pass --api-versions %s" $pfx $api $api) }}
+{{- end }}
+{{- $name := printf "%s-recovery-source" .Values.db.cloudnativepg.clusterName }}
+{{- $explicit := dig "source" "objectStore" "" $rec }}
+{{- if and $explicit (ne $explicit $name) }}
+{{- fail (printf "db.cloudnativepg.recovery.source.objectStore %q conflicts with %s.enabled: the recovery reads from the recovery-only store %s. Leave source.objectStore empty (or set it to %s), or switch the store off" $explicit $pfx $name $name) }}
+{{- end }}
+{{- $esName := printf "%s-credentials" $name }}
+{{- $out := dict }}
+{{- $_ := include "keycloak.objectStoreCredentials" (dict "root" $ "os" $os "p" $pfx "esName" $esName "out" $out) }}
+{{- $dest := $out.dest }}
+{{- $s3 := $out.s3 }}
+{{- $g := $out.g }}
+{{- $given := $out.given }}
+{{- $useS3 := $out.useS3 }}
+{{- $useGoogle := $out.useGoogle }}
+{{- $es := $out.es }}
+{{- $esS3 := $out.esS3 }}
+{{- $esG := $out.esG }}
+{{- $esUseS3 := $out.esUseS3 }}
+{{- $remote := $out.remote }}
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+  annotations:
+    # Kept like the Cluster that reads it: deleting an ObjectStore does not delete the bucket, but a later recovery needs it.
+    helm.sh/resource-policy: keep
+spec:
+  {{- if dig "sidecar" "checksumsWhenRequired" false $os }}
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  {{- end }}
+  configuration:
+    destinationPath: {{ $dest | quote }}
+    {{- with $os.endpointURL }}
+    endpointURL: {{ . | quote }}
+    {{- end }}
+    {{- with $os.s3AddressingStyle }}
+    s3AddressingStyle: {{ . }}
+    {{- end }}
+    {{- if $useS3 }}
+    s3Credentials:
+      accessKeyId:
+        name: {{ $s3.accessKeyId.name | quote }}
+        key: {{ $s3.accessKeyId.key | quote }}
+      secretAccessKey:
+        name: {{ $s3.secretAccessKey.name | quote }}
+        key: {{ $s3.secretAccessKey.key | quote }}
+      {{- if hasKey $given "s3.region" }}
+      region:
+        name: {{ $s3.region.name | quote }}
+        key: {{ $s3.region.key | quote }}
+      {{- end }}
+    {{- end }}
+    {{- if $useGoogle }}
+    googleCredentials:
+      {{- if $g.gkeEnvironment }}
+      gkeEnvironment: true
+      {{- else }}
+      applicationCredentials:
+        name: {{ $g.applicationCredentials.name | quote }}
+        key: {{ $g.applicationCredentials.key | quote }}
+      {{- end }}
+    {{- end }}
+{{- if $es.enabled }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $esName }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+  annotations:
+    # Kept with the ObjectStore that references the Secret it produces.
+    helm.sh/resource-policy: keep
+spec:
+  refreshInterval: {{ $es.refreshInterval | default "1h" | quote }}
+  secretStoreRef:
+    kind: {{ $es.secretStoreRef.kind | default "ClusterSecretStore" }}
+    name: {{ $es.secretStoreRef.name | quote }}
+  target:
+    name: {{ $esName }}
+    creationPolicy: Owner
+  data:
+    {{- $pairs := list }}
+    {{- if $esUseS3 }}
+    {{- $pairs = list (list "ACCESS_KEY_ID" $esS3.accessKeyId) (list "ACCESS_SECRET_KEY" $esS3.secretAccessKey) }}
+    {{- if hasKey $remote "s3.region" }}{{ $pairs = append $pairs (list "REGION" $esS3.region) }}{{ end }}
+    {{- else }}
+    {{- $pairs = list (list "credentials.json" $esG.applicationCredentials) }}
+    {{- end }}
+    {{- range $pairs }}
+    - secretKey: {{ index . 0 }}
+      remoteRef:
+        key: {{ (index . 1).key | quote }}
+        {{- with (index . 1).property }}
+        property: {{ . | quote }}
+        {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

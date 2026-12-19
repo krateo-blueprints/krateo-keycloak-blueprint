@@ -412,7 +412,227 @@
                       "type": "string",
                       "pattern": "^[A-Za-z0-9._-]*$",
                       "description": "The source's folder in the store; empty = the main clusterName."
-                    }
+                    },
+                    "store": {
+                        "type": "object",
+                        "description": "A second, recovery-only ObjectStore (<clusterName>-recovery-source) rendered for recovery.source to read from: a restore from a copy of the archive in another bucket. Never used for archiving, no retention. Credentials are Secret references only; there is deliberately no field for a literal secret.",
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "destinationPath": {
+                            "type": "string",
+                            "pattern": "^((s3|gs)://[^\\s]+)?$",
+                            "description": "s3://bucket/path or gs://bucket/path. Required when enabled."
+                          },
+                          "endpointURL": {
+                            "type": "string",
+                            "pattern": "^(https?://[^\\s]+)?$",
+                            "description": "Endpoint of an S3-compatible store that is not AWS."
+                          },
+                          "externalSecret": {
+                            "type": "object",
+                            "description": "Produce the credential Secret from an External Secrets Operator ExternalSecret (external-secrets.io/v1) named <clusterName>-recovery-source-credentials. Mutually exclusive with the s3.* / google.* Secret references (enforced at render).",
+                            "properties": {
+                              "enabled": {
+                                "type": "boolean"
+                              },
+                              "refreshInterval": {
+                                "type": "string",
+                                "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$",
+                                "description": "How often ESO re-reads the remote secret, e.g. 1h."
+                              },
+                              "secretStoreRef": {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ClusterSecretStore",
+                                      "SecretStore"
+                                    ]
+                                  },
+                                  "name": {
+                                    "type": "string",
+                                    "description": "Required when enabled."
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "s3": {
+                                "type": "object",
+                                "properties": {
+                                  "accessKeyId": {
+                                    "type": "object",
+                                    "description": "Remote key of the access key id.",
+                                    "properties": {
+                                      "key": {
+                                        "type": "string",
+                                        "description": "The REMOTE key in the secret store."
+                                      },
+                                      "property": {
+                                        "type": "string",
+                                        "description": "Optional property (field) of the remote secret."
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "secretAccessKey": {
+                                    "type": "object",
+                                    "description": "Remote key of the secret access key.",
+                                    "properties": {
+                                      "key": {
+                                        "type": "string",
+                                        "description": "The REMOTE key in the secret store."
+                                      },
+                                      "property": {
+                                        "type": "string",
+                                        "description": "Optional property (field) of the remote secret."
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "region": {
+                                    "type": "object",
+                                    "description": "Optional remote key of the region.",
+                                    "properties": {
+                                      "key": {
+                                        "type": "string",
+                                        "description": "The REMOTE key in the secret store."
+                                      },
+                                      "property": {
+                                        "type": "string",
+                                        "description": "Optional property (field) of the remote secret."
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "google": {
+                                "type": "object",
+                                "properties": {
+                                  "applicationCredentials": {
+                                    "type": "object",
+                                    "description": "Remote key of the service-account JSON key.",
+                                    "properties": {
+                                      "key": {
+                                        "type": "string",
+                                        "description": "The REMOTE key in the secret store."
+                                      },
+                                      "property": {
+                                        "type": "string",
+                                        "description": "Optional property (field) of the remote secret."
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "s3AddressingStyle": {
+                            "type": "string",
+                            "enum": [
+                              "",
+                              "auto",
+                              "virtual",
+                              "path"
+                            ],
+                            "description": "Passed to the plugin's s3AddressingStyle (path for stores that need path-style). Empty = the plugin default."
+                          },
+                          "s3": {
+                            "type": "object",
+                            "properties": {
+                              "accessKeyId": {
+                                "type": "object",
+                                "description": "Secret reference for the access key id",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "description": "Secret name"
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "description": "key within the Secret"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "secretAccessKey": {
+                                "type": "object",
+                                "description": "Secret reference for the secret access key",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "description": "Secret name"
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "description": "key within the Secret"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "region": {
+                                "type": "object",
+                                "description": "Optional Secret reference for the region",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "description": "Secret name"
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "description": "key within the Secret"
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "google": {
+                            "type": "object",
+                            "properties": {
+                              "applicationCredentials": {
+                                "type": "object",
+                                "description": "Secret reference for the service-account JSON key",
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "description": "Secret name"
+                                  },
+                                  "key": {
+                                    "type": "string",
+                                    "description": "key within the Secret"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "gkeEnvironment": {
+                                "type": "boolean",
+                                "description": "Use the GKE workload identity instead of a key. Mutually exclusive with applicationCredentials."
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "sidecar": {
+                            "type": "object",
+                            "properties": {
+                              "checksumsWhenRequired": {
+                                "type": "boolean",
+                                "description": "Set AWS_REQUEST_CHECKSUM_CALCULATION and AWS_RESPONSE_CHECKSUM_VALIDATION to when_required on the plugin sidecar (ObjectStore instanceSidecarConfiguration.env), for S3-compatible stores that reject boto3's default checksums (e.g. Google Cloud Storage's interoperability endpoint)."
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "additionalProperties": false
+                      }
                   },
                   "additionalProperties": false
                 },

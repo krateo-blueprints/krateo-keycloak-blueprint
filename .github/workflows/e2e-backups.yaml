@@ -10,6 +10,8 @@ on:
     paths:
       - "helm/keycloak/**"
       - "hack/e2e/backups.sh"
+      - "hack/e2e/backups-copy.sh"
+      - "hack/e2e/s3tool.py"
       - ".github/workflows/e2e-backups.yaml"
   workflow_dispatch:
 
@@ -20,7 +22,7 @@ jobs:
   e2e-backups:
     name: e2e-backups (${{ matrix.leg }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     # One leg per CloudNativePG operator chart (OCI), so one leg's failure does not hide the other's.
     strategy:
       fail-fast: false
@@ -41,7 +43,7 @@ jobs:
           install_only: true
 
       - name: End-to-end (install, archive, backup, PITR, controls)
-        timeout-minutes: 25
+        timeout-minutes: 45
         env:
           OUT: ${{ runner.temp }}/out
           CNPG_CHART_VERSION: ${{ matrix.cnpg_chart }}
@@ -53,7 +55,7 @@ jobs:
           {
             echo '### Object-store backups and point-in-time recovery (${{ matrix.leg }}, CNPG chart ${{ matrix.cnpg_chart }})'
             echo '```'
-            grep -hE '^PASS |^FAIL |^EVIDENCE |^RESULT ' "${RUNNER_TEMP}/e2e-backups.log" 2>/dev/null || echo "no log"
+            grep -hE '^PASS |^FAIL |^EVIDENCE |^RECORD |^RESULT ' "${RUNNER_TEMP}/e2e-backups.log" 2>/dev/null || echo "no log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
