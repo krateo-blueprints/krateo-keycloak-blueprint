@@ -3,6 +3,7 @@
 
 Environment: S3_ENDPOINT, S3_AK, S3_SK (the identity to act as; never printed).
   s3tool.py mb BUCKET                         create the bucket (no error if it exists)
+  s3tool.py lsetag BUCKET PREFIX              one "key<TAB>size<TAB>etag" line per object under PREFIX
   s3tool.py ls BUCKET PREFIX                  one "key<TAB>size" line per object under PREFIX, sorted
   s3tool.py copy-backup SRC DST SERVER ID [--no-info]
                                               copy <SERVER>/base/<ID>/ from SRC to DST, backup.info LAST (a completed backup only);
@@ -48,6 +49,10 @@ def main(a):
         except ClientError as e:
             if e.response["Error"]["Code"] not in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
                 raise
+    elif cmd == "lsetag":
+        for page in c.get_paginator("list_objects_v2").paginate(Bucket=a[1], Prefix=a[2]):
+            for o in page.get("Contents", []):
+                print(f"{o['Key']}\t{o['Size']}\t{o['ETag'].strip(chr(34))}")
     elif cmd == "ls":
         for k, s in keys(a[1], a[2]):
             print(f"{k}\t{s}")

@@ -103,6 +103,8 @@ switch_and_wait && pass "[move] WAL holding row A archived to S1" || die "[move]
 S1_WAL=$(n_wal move-s1); S1_BASE=$(s3root ls move-s1 "$PFX/$DB/base/" | wc -l | tr -d ' ')
 record "B1 before: S1 wal objects=$S1_WAL base objects=$S1_BASE; S2 wal objects=$(n_wal move-s2); pod $(pod_state); ContinuousArchiving=$(arch_cond); archiver $(arch_stat)"
 POD_BEFORE=$(pod_state)
+PM_BEFORE=$(msql $DB "select pg_postmaster_start_time()")
+record "B1 postmaster start time before: $PM_BEFORE"
 record "B1 before: ObjectStore destinationPath=$(kc -n $MN get objectstore.barmancloud.cnpg.io $STORE -o jsonpath='{.spec.configuration.destinationPath}')"
 
 step "B1: helm upgrade -f: destinationPath S1 -> S2 (S2 exists and is empty)"
@@ -120,6 +122,8 @@ record "B1 pod before: $POD_BEFORE"
 record "B1 pod after:  $(pod_state)"
 uid_of() { echo "$1" | sed 's/^uid=\([^ ]*\) .*/\1/'; }
 [ "$(uid_of "$POD_BEFORE")" = "$(uid_of "$(pod_state)")" ] && record "B1 the instance pod uid is UNCHANGED across the destination move (the pod was not recreated)" || record "B1 the instance pod uid CHANGED across the destination move (the pod was recreated)"
+PM_AFTER=$(msql $DB "select pg_postmaster_start_time()")
+record "B1 postmaster start time after: $PM_AFTER ($([ "$PM_BEFORE" = "$PM_AFTER" ] && echo UNCHANGED || echo CHANGED)); postgres container restartCount after: $(kc -n $MN get pod $DB-1 -o jsonpath='{.status.containerStatuses[?(@.name=="postgres")].restartCount}'); pod containers incl. sidecar init: $(kc -n $MN get pod $DB-1 -o json | jq -c '[(.status.initContainerStatuses[]?|{n:.name,r:.restartCount}),(.status.containerStatuses[]?|{n:.name,r:.restartCount})]')"
 msql $DB "insert into pitr_marker(id) values ('B')" >/dev/null
 W2=$(msql $DB "select pg_walfile_name(pg_current_wal_lsn())"); msql $DB "select pg_switch_wal()" >/dev/null
 waitfor 60 m_archived "$W2"; ARCH_RC=$?
@@ -140,6 +144,21 @@ mv_od_done() { [ "$(kc -n $MN get backup $OD -o jsonpath='{.status.phase}' 2>/de
 waitfor 120 mv_od_done && pass "[move] on-demand Backup $OD completed" || { kc -n $MN get backup $OD -o yaml | tail -30; fail "[move] on-demand backup not completed"; }
 BID=$(kc -n $MN get backup $OD -o jsonpath='{.status.backupId}')
 record "B1 on-demand backup id=$BID"
+wal_overlap() { # RECORD the WAL-like object names in S1 and S2 and every name present in both, with byte-identity of the overlap
+  local tag=$1
+  s3root lsetag move-s1 "$PFX/$DB/wals/" | awk -F'\t' '{n=$1; sub(".*/","",n); print n"\t"$2"\t"$3}' | sort > "$WK/w1.txt"
+  s3root lsetag move-s2 "$PFX/$DB/wals/" | awk -F'\t' '{n=$1; sub(".*/","",n); print n"\t"$2"\t"$3}' | sort > "$WK/w2.txt"
+  record "B1 $tag S1 WAL objects ($(wc -l < "$WK/w1.txt" | tr -d ' ')): $(cut -f1 "$WK/w1.txt" | tr '\n' ' ')"
+  record "B1 $tag S2 WAL objects ($(wc -l < "$WK/w2.txt" | tr -d ' ')): $(cut -f1 "$WK/w2.txt" | tr '\n' ' ')"
+  record "B1 $tag last segment name in S1: $(cut -f1 "$WK/w1.txt" | grep -vE 'history|partial' | sed 's/\..*//' | sort | tail -1); first in S2: $(cut -f1 "$WK/w2.txt" | grep -vE 'history|partial' | sed 's/\..*//' | sort | head -1)"
+  record "B1 $tag .history/.partial names: S1=[$(cut -f1 "$WK/w1.txt" | grep -E 'history|partial' | tr '\n' ' ')] S2=[$(cut -f1 "$WK/w2.txt" | grep -E 'history|partial' | tr '\n' ' ')]"
+  local ov; ov=$(join -t "$(printf '\t')" <(cut -f1 "$WK/w1.txt") <(cut -f1 "$WK/w2.txt") | tr '\n' ' ')
+  record "B1 $tag names present in BOTH buckets: [${ov:-none}]"
+  for n in $ov; do
+    record "B1 $tag overlap $n: S1 $(grep "^$n	" "$WK/w1.txt" | cut -f2,3 | tr '\t' ' ') / S2 $(grep "^$n	" "$WK/w2.txt" | cut -f2,3 | tr '\t' ' ')"
+  done
+}
+wal_overlap "after the on-demand backup"
 [ -n "$BID" ] && [ "$(s3root ls move-s2 "$PFX/$DB/base/$BID/backup.info" | wc -l | tr -d ' ')" = 1 ] && pass "[move] the base backup $BID (with backup.info) is in S2" || fail "[move] backup $BID is not in S2"
 record "B1 S1 base objects now=$(s3root ls move-s1 "$PFX/$DB/base/" | wc -l | tr -d ' ') (was $S1_BASE); S2 base objects=$(s3root ls move-s2 "$PFX/$DB/base/" | wc -l | tr -d ' ')"
 mv_window() { kc -n $MN get objectstore.barmancloud.cnpg.io $STORE -o json | jq -e --arg s $DB '.status.serverRecoveryWindow[$s] | (.firstRecoverabilityPoint // "") != "" and (.lastSuccessfulBackupTime // "") != ""'; }
