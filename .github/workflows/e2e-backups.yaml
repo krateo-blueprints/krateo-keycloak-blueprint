@@ -12,6 +12,7 @@ on:
       - "hack/e2e/backups.sh"
       - "hack/e2e/backups-copy.sh"
       - "hack/e2e/s3tool.py"
+      - "hack/e2e/lib.sh"
       - ".github/workflows/e2e-backups.yaml"
   workflow_dispatch:
 

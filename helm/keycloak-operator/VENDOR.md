@@ -1,16 +1,18 @@
 # Vendored upstream content
 
-Everything here derives from **keycloak/keycloak-k8s-resources @ 26.6.3**:
+Everything here derives from **keycloak/keycloak-k8s-resources @ 26.8.3**:
 
-    https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/26.6.3/kubernetes/
+    https://raw.githubusercontent.com/keycloak/keycloak-k8s-resources/26.8.3/kubernetes/
 
 | file | upstream source | sha256 (upstream) |
 |---|---|---|
-| `files/crds/keycloaks.k8s.keycloak.org-v1.yml` | `keycloaks.k8s.keycloak.org-v1.yml` | `846783b8de418a5b…` |
-| `files/crds/keycloakrealmimports.k8s.keycloak.org-v1.yml` | `keycloakrealmimports.k8s.keycloak.org-v1.yml` | `4b2220309a91f04e…` |
+| `files/crds/keycloaks.k8s.keycloak.org-v1.yml` | `keycloaks.k8s.keycloak.org-v1.yml` | `20c51247cb6cbc61…` |
+| `files/crds/keycloakrealmimports.k8s.keycloak.org-v1.yml` | `keycloakrealmimports.k8s.keycloak.org-v1.yml` | `8d552e1864d78117…` |
+| `files/crds/keycloakoidcclients.k8s.keycloak.org-v1.yml` | `keycloakoidcclients.k8s.keycloak.org-v1.yml` | `15d9199822d19184…` |
+| `files/crds/keycloaksamlclients.k8s.keycloak.org-v1.yml` | `keycloaksamlclients.k8s.keycloak.org-v1.yml` | `7c69d146f610f3c4…` |
 | `templates/operator.yaml` | `kubernetes.yml` + the delta below | — |
 
-Both CRDs were verified **byte-identical** to upstream 26.6.3 on 2026-08-15.
+All four CRDs were verified **byte-identical** to upstream 26.8.3 on 2026-12-19.
 
 ## The only modifications to `kubernetes.yml`
 
@@ -29,6 +31,12 @@ Both CRDs were verified **byte-identical** to upstream 26.6.3 on 2026-08-15.
    do not override `managed-by`. The Deployment and Service selectors are unchanged (only
    `app.kubernetes.io/name`), so the label is not part of any selector.
 
+4. The two controllers added between 26.6.3 and 26.8.3 (`KeycloakOIDCClientController`,
+   `KeycloakSAMLClientController`) get the same `QUARKUS_OPERATOR_SDK_CONTROLLERS_*_NAMESPACES`
+   treatment as the other two (driven from `.Values.watchNamespaces`), and the upstream
+   `kc.operator.keycloak.image` env (new in 26.8) is driven from `.Values.keycloakImage`
+   together with `RELATED_IMAGE_KEYCLOAK`.
+
 Nothing else. Re-verify with:
 
     curl -sSL "$UPSTREAM/kubernetes.yml" | diff - templates/operator.yaml
@@ -41,8 +49,9 @@ Before 2026-08-15 this chart existed **only as a published artifact** at
 `ghcr.io/braghettos/charts/keycloak-operator:26.6.3`, with no source repository in any
 org — hand-pushed, vendoring third-party CRDs, and a dependency of every provisioned
 child. It was reconstructed here after verifying its CRDs against upstream. Bump by
-raising `appVersion`, re-fetching both CRDs at the new tag, and re-applying the three
-modifications above.
+raising `appVersion`, re-fetching both CRDs at the new tag, and re-applying the modifications above (the 26.8.3 bump added two CRDs, KeycloakOIDCClient
+and KeycloakSAMLClient, which the operator's new controllers need; `templates/crds.yaml` picks up every
+file under `files/crds/`).
 
 ## The CRDs are rendered from templates/ (0.3.0)
 

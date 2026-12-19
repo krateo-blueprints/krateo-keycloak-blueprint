@@ -25,6 +25,17 @@ refuse the same things with the same messages; every render with the new keys of
 gained two arms (`hack/e2e/backups-copy.sh`): the destination moved on a live cluster (measured, README), and a PITR restore
 from a copy through a read-only S3 identity, with controls (a copy missing the WAL or `backup.info` fails loudly).
 
+## 2026-12-19 — Keycloak 26.8.3: operator, server image, CRDs and an upgrade e2e (security)
+
+Keycloak 26.6.3 carries GHSA-4gv3-mc9p-5wqc (critical). `helm/keycloak-operator` re-vendors keycloak-k8s-resources 26.8.3 (appVersion,
+operator image and `keycloakImage` 26.8.3). Upstream 26.8.3 adds two CRDs, `KeycloakOIDCClient` and `KeycloakSAMLClient`, and the
+controllers for them (each with a ClusterRole bound by a namespaced RoleBinding, and its own `QUARKUS_OPERATOR_SDK_CONTROLLERS_*_NAMESPACES`
+env, driven here from `watchNamespaces`); the chart now renders four CRDs. The Keycloak CRD gains `schedulingGroup.podGroupName` and
+`userAnnotations`; the KeycloakRealmImport CRD gains verifiable-credential and organization-link fields. `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.1.3` (theme 0.1.3), pinned by digest. New values keys: none.
+New CI job `e2e-upgrade` (`hack/e2e/upgrade.sh`): the released 0.9.0 stack with object-store backups, seeded state and a live session, both
+charts upgraded from the working tree, everything read back, then the pre-upgrade point restored side by side (the rollback path).
+The shared stack setup of the kind e2e scripts moved to `hack/e2e/lib.sh` (sourced by `backups.sh` and `upgrade.sh`).
+
 ## 2026-12-19 — backups: on-demand base backups; enabling on an existing cluster
 
 **keycloak**: `db.cloudnativepg.backup.objectStore.onDemandBackups` (list of names, default empty) renders one kept
