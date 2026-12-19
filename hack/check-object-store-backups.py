@@ -5,15 +5,20 @@
    identical to the render with the whole `objectStore`, `recovery` and `serve` keys ABSENT from values (what an
    upgrade with --reuse-values from an older release gives). Also with recovery.* set but not enabled.
    POSITIVE CONTROL: the enabled render differs from the absent-keys render.
-2. ONLY THE KEEP ANNOTATION CHANGED. Against the last released tag (BASE_TAG, default 0.5.4), the default render
-   differs in exactly one thing: the main Cluster's `helm.sh/resource-policy: keep`. POSITIVE CONTROLS: without
-   normalising that annotation the renders differ, and a mutated render (another change) is NOT accepted.
+2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.6.0) every render with
+   externalSecret off is byte-identical: the default, objectStore enabled (s3), with recovery, with the checksum and
+   addressing passthroughs. POSITIVE CONTROLS: a render with one value changed differs from the release's, and an
+   ExternalSecret render differs from it.
 3. RENDERS. s3 and google variants; the checksum and addressing-style passthroughs; the recovery Cluster (bootstrap.recovery
    from the plugin source, target mapping, keep, no archiving by default); the main Cluster identical with and without
    recovery; serve=recovery / main repoints the Keycloak CR; the ObjectStore and every Cluster carry keep.
 4. REFUSALS. no credentials, two credential kinds, a literal secret, a missing name/key, scheme mismatch, external
    provider, missing ObjectStore kind; recovery with the main's clusterName, two targets, no source, an archive
-   serverName equal to the source's or the main's; serve=recovery without recovery.
+   serverName equal to the source's or the main's; serve=recovery without recovery; the ExternalSecret option (an
+   inline Secret reference together with it, no secretStoreRef.name, an s3 kind without both keys, s3 and google together,
+   no remote key, gkeEnvironment, without objectStore.enabled, a literal value, the ExternalSecret kind not served).
+5. EXTERNALSECRET RENDERS. One ExternalSecret <cluster>-objectstore-credentials (v1, Owner, keep, key and property mapped), the
+   ObjectStore pointing at the Secret it produces; google variant; none when off.
 
 Usage: hack/check-object-store-backups.py [BASE_TAG]   (repo root; needs helm, git, pyyaml; tags fetched)
 """
@@ -22,6 +27,7 @@ from pathlib import Path
 import yaml
 
 API = "barmancloud.cnpg.io/v1/ObjectStore"
+ES_API = "external-secrets.io/v1/ExternalSecret"
 KEEP = {"helm.sh/resource-policy": "keep"}
 PIN = ["--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
 P = "db.cloudnativepg.backup.objectStore."
@@ -49,6 +55,8 @@ def render(chart, *args, api=True):
     cmd = ["helm", "template", "r", chart, *PIN, *args]
     if api:
         cmd += ["--api-versions", API]
+        if api is True:
+            cmd += ["--api-versions", ES_API]
     p = subprocess.run(cmd, capture_output=True, text=True)
     return p.returncode, p.stdout, p.stderr
 
@@ -90,17 +98,8 @@ def expect_fail(chart, label, needle, *args, api=True):
         errors.append(f"{label}: refused, but without {needle!r}: {err.strip()[:200]}")
 
 
-def normalise(ds):
-    """Drop the one intended difference from the last release: the main Cluster's keep annotation."""
-    ds = copy.deepcopy(ds)
-    c = find(ds, "Cluster")
-    if c["metadata"].pop("annotations", None) != KEEP:
-        errors.append("the main Cluster's annotations are not exactly the keep annotation")
-    return ds
-
-
 work = Path(tempfile.mkdtemp(prefix="osbk-"))
-tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.5.4"
+tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.6.0"
 try:
     chart = stamped("helm/keycloak", str(work / "head"))
     absent = keys_absent(work, chart)
@@ -124,15 +123,23 @@ try:
     rcb, basetxt, errb = render(base, api=False)
     if rcb:
         sys.exit(f"::error::render of tag {tag} failed: {errb[:200]}")
-    hd, bd = docs(head), docs(basetxt)
-    if hd == bd:
-        errors.append("positive control (2): the head render equals the release's; the keep annotation is not seen")
-    if normalise(hd) != bd:
-        errors.append(f"default render differs from {tag} by more than the keep annotation")
-    mut = copy.deepcopy(hd)
-    find(mut, "Cluster")["spec"]["instances"] = 99
-    if normalise(mut) == bd:
-        errors.append("positive control (2): a mutated render was accepted as equal to the release")
+    if head != basetxt:
+        errors.append(f"the default render differs from {tag}")
+    cases = {
+        "objectStore s3": S3,
+        "objectStore s3 + recovery": [*S3, *REC, "--set", R + "target.time=2026-01-01T12:00:00Z"],
+        "passthroughs": [*S3, "--set", P + "sidecar.checksumsWhenRequired=true", "--set", P + "s3AddressingStyle=path"],
+    }
+    for label, extra in cases.items():
+        rch, th, eh = render(chart, *extra)
+        rcb2, tb, eb = render(base, *extra)
+        if rch or rcb2:
+            errors.append(f"{label}: render failed head={eh[:100]} tag={eb[:100]}")
+        elif th != tb:
+            errors.append(f"{label}: differs from {tag}")
+    rch, th, _ = render(chart, "--set", "db.cloudnativepg.instances=2")
+    if rch or th == basetxt:
+        errors.append("positive control (2): a changed value is not seen as different from the release's render")
     # 3. renders
     ds = docs(enabled)
     os_, sb, cl = find(ds, "ObjectStore"), find(ds, "ScheduledBackup"), find(ds, "Cluster")
@@ -222,8 +229,69 @@ try:
     expect_fail(chart, "serve recovery without recovery", "serve=recovery needs", "--set", "db.cloudnativepg.serve=recovery")
     expect_fail(chart, "serve invalid", "serve", "--set", "db.cloudnativepg.serve=bogus")
     expect_fail(chart, "recovery: missing ObjectStore kind", "needs the kind ObjectStore", *S3, *REC, api=False)
+    # 5. ExternalSecret
+    E = P + "externalSecret."
+    ESS3 = ["--set", E + "enabled=true", "--set", E + "secretStoreRef.name=example-store",
+            "--set", E + "s3.accessKeyId.key=example/object-store", "--set", E + "s3.accessKeyId.property=access_key",
+            "--set", E + "s3.secretAccessKey.key=example/object-store", "--set", E + "s3.secretAccessKey.property=secret_key"]
+    ESBASE = ["--set", P + "enabled=true", "--set", P + "destinationPath=s3://example-bucket/kc"]
+    if find(docs(enabled), "ExternalSecret"):
+        errors.append("an ExternalSecret rendered with externalSecret off")
+    rc, est, err = render(chart, *ESBASE, *ESS3, "--set", E + "s3.region.key=example/region", "--set", E + "secretStoreRef.kind=SecretStore", "--set", E + "refreshInterval=15m")
+    if rc:
+        errors.append(f"ExternalSecret render failed: {err[:300]}")
+    else:
+        d = docs(est)
+        es, ob = find(d, "ExternalSecret"), find(d, "ObjectStore")
+        name = "keycloak-db-objectstore-credentials"
+        sp = es["spec"] if es else {}
+        want = [{"secretKey": "ACCESS_KEY_ID", "remoteRef": {"key": "example/object-store", "property": "access_key"}},
+                {"secretKey": "ACCESS_SECRET_KEY", "remoteRef": {"key": "example/object-store", "property": "secret_key"}},
+                {"secretKey": "REGION", "remoteRef": {"key": "example/region"}}]
+        if not es or es["metadata"]["name"] != name or es["metadata"].get("annotations") != KEEP or sp.get("data") != want \
+                or sp.get("target") != {"name": name, "creationPolicy": "Owner"} or sp.get("refreshInterval") != "15m" \
+                or sp.get("secretStoreRef") != {"kind": "SecretStore", "name": "example-store"} or es["apiVersion"] != "external-secrets.io/v1":
+            errors.append(f"ExternalSecret content wrong: {es}")
+        sc = ob["spec"]["configuration"]["s3Credentials"] if ob else {}
+        if sc != {"accessKeyId": {"name": name, "key": "ACCESS_KEY_ID"}, "secretAccessKey": {"name": name, "key": "ACCESS_SECRET_KEY"}, "region": {"name": name, "key": "REGION"}}:
+            errors.append(f"the ObjectStore does not reference the produced Secret: {sc}")
+    rc, est, err = render(chart, *ESBASE, *ESS3)
+    d = docs(est) if rc == 0 else []
+    if not find(d, "ExternalSecret") or "region" in find(d, "ObjectStore")["spec"]["configuration"]["s3Credentials"] \
+            or len(find(d, "ExternalSecret")["spec"]["data"]) != 2 or find(d, "ExternalSecret")["spec"]["secretStoreRef"]["kind"] != "ClusterSecretStore":
+        errors.append(f"ExternalSecret defaults wrong (no region, ClusterSecretStore): {err[:150]}")
+    if rc == 0 and est == render(base, *S3)[1]:
+        errors.append("positive control (5): the ExternalSecret render equals the release's render")
+    rc, gt, err = render(chart, "--set", P + "enabled=true", "--set", P + "destinationPath=gs://example-bucket/kc", "--set", E + "enabled=true",
+                         "--set", E + "secretStoreRef.name=example-store", "--set", E + "google.applicationCredentials.key=example/gcs-key")
+    d = docs(gt) if rc == 0 else []
+    ob, es = find(d, "ObjectStore"), find(d, "ExternalSecret")
+    if not ob or ob["spec"]["configuration"]["googleCredentials"] != {"applicationCredentials": {"name": "keycloak-db-objectstore-credentials", "key": "credentials.json"}} \
+            or not es or es["spec"]["data"] != [{"secretKey": "credentials.json", "remoteRef": {"key": "example/gcs-key"}}]:
+        errors.append(f"google ExternalSecret variant wrong: {err[:150]}")
+    for label, extra, needle in (
+        ("ES + inline s3 reference", [*ESBASE, *ESS3, "--set", P + "s3.accessKeyId.name=creds", "--set", P + "s3.accessKeyId.key=ID"], "mutually exclusive"),
+        ("ES + inline google reference", ["--set", P + "enabled=true", "--set", P + "destinationPath=gs://b/k", *ESS3[:4], "--set", E + "google.applicationCredentials.key=k",
+                                          "--set", P + "google.applicationCredentials.name=creds", "--set", P + "google.applicationCredentials.key=k"], "mutually exclusive"),
+        ("ES without secretStoreRef.name", [*ESBASE, "--set", E + "enabled=true", "--set", E + "s3.accessKeyId.key=a", "--set", E + "s3.secretAccessKey.key=a"], "secretStoreRef.name is required"),
+        ("ES s3 without secretAccessKey", [*ESBASE, "--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s", "--set", E + "s3.accessKeyId.key=a"], "needs both accessKeyId.key and secretAccessKey.key"),
+        ("ES s3 without accessKeyId", [*ESBASE, "--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s", "--set", E + "s3.secretAccessKey.key=a"], "needs both accessKeyId.key and secretAccessKey.key"),
+        ("ES s3 and google", [*ESBASE, *ESS3, "--set", E + "google.applicationCredentials.key=k"], "both an s3 and a google remote key"),
+        ("ES no remote key", [*ESBASE, "--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s"], "no remote key set"),
+        ("ES property without key", [*ESBASE, "--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s", "--set", E + "s3.accessKeyId.property=p"], "needs the remote key"),
+        ("ES + gkeEnvironment", ["--set", P + "enabled=true", "--set", P + "destinationPath=gs://b/k", "--set", P + "google.gkeEnvironment=true", "--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s", "--set", E + "google.applicationCredentials.key=k"], "cannot be combined with externalSecret"),
+        ("ES without objectStore", ["--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s"], "needs db.cloudnativepg.backup.objectStore.enabled"),
+        ("ES bad kind", [*ESBASE, *ESS3, "--set", E + "secretStoreRef.kind=Bogus"], "secretStoreRef"),
+        ("ES literal value", [*ESBASE, *ESS3, "--set", E + "s3.secretAccessKey=literal-value"], "values don't meet the specifications of the schema"),
+        ("ES bad refreshInterval", [*ESBASE, *ESS3, "--set", E + "refreshInterval=often"], "refreshInterval"),
+    ):
+        expect_fail(chart, label, needle, *extra)
+    expect_fail(chart, "ES kind not served", "needs the kind ExternalSecret", *ESBASE, *ESS3, api="barman")
+    rc, _, err = render(chart, *ESBASE, *ESS3, api="barman")
+    if "--api-versions " + ES_API not in err:
+        errors.append("the missing ExternalSecret kind message lacks the --api-versions hint")
     # control: the valid renders are not refused
-    for label, extra in (("objectStore", S3), ("recovery", [*S3, *REC])):
+    for label, extra in (("objectStore", S3), ("recovery", [*S3, *REC]), ("externalSecret", [*ESBASE, *ESS3])):
         rc, _, _ = render(chart, *extra)
         if rc:
             errors.append(f"control: the valid {label} render was refused")
@@ -233,4 +301,4 @@ for e in errors:
     print(f"::error::{e}")
 if errors:
     sys.exit(1)
-print(f"Checked: feature off == keys absent; only the keep annotation differs from {tag} (controls differ); renders; refusals hold.")
+print(f"Checked: feature off == keys absent; every externalSecret-off render is identical to {tag} (controls differ); renders; refusals hold.")

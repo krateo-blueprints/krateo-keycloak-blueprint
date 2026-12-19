@@ -110,6 +110,32 @@ db:
         endpointURL: ""         # optional: S3-compatible stores that are not AWS
         serverName: ""          # optional: folder in the store; "" = the cluster name
         retentionPolicy: ""     # barman recovery window, e.g. 30d, 4w, 3m; "" = keep everything
+        # Produce the credential Secret from an External Secrets Operator ExternalSecret instead of supplying one. Off by
+        # default. Enabled, the chart renders ONE ExternalSecret <clusterName>-objectstore-credentials (external-secrets.io/v1,
+        # creationPolicy Owner, kept like the Cluster) and the ObjectStore references the Secret it produces, so s3.* and
+        # google.* above must stay empty (they are for a Secret you supply). `key` is the REMOTE key in the store,
+        # `property` an optional field of it. Exactly one of s3 / google; gkeEnvironment is not used with it.
+        # The produced Secret has the keys ACCESS_KEY_ID, ACCESS_SECRET_KEY, REGION (s3) or credentials.json (google).
+        externalSecret:
+          enabled: false
+          refreshInterval: 1h
+          secretStoreRef:
+            kind: ClusterSecretStore   # ClusterSecretStore | SecretStore
+            name: ""                   # required when enabled
+          s3:
+            accessKeyId:
+              key: ""
+              property: ""
+            secretAccessKey:
+              key: ""
+              property: ""
+            region:                    # optional
+              key: ""
+              property: ""
+          google:
+            applicationCredentials:
+              key: ""
+              property: ""
         s3AddressingStyle: ""   # "", auto, virtual, path: passed to the plugin as is (some S3-compatible stores need path)
         s3:
           accessKeyId:

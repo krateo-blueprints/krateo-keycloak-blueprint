@@ -8,6 +8,7 @@
 #   controls: a recovery with no target has A and B; the original cluster still has A and B.
 #   then THROUGH VALUES: recovery.* (target T) -> [A] on a second Cluster, main [A,B]; serve recovery / main repoints the Keycloak CR;
 #   promotion of the restored Cluster; helm uninstall keeps both Clusters and their PVCs.
+#   finally one arm where the object-store credentials come ONLY through an ExternalSecret (ESO, kubernetes provider).
 # The Keycloak server itself is not started (only the operator's CRDs are applied): the proof is about the database.
 #
 #   hack/e2e/backups.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
@@ -19,6 +20,7 @@ NAME=${CLUSTER_NAME:-kc-backups-e2e}
 CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.29.1}          # CloudNativePG 1.30.1
 PLUGIN_VERSION=${PLUGIN_VERSION:-v0.16.0}                 # plugin-barman-cloud
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.4}
+ESO_CHART_VERSION=${ESO_CHART_VERSION:-3.0.0}               # External Secrets Operator v3.0.0 (serves external-secrets.io/v1 only)
 RUSTFS_IMAGE=${RUSTFS_IMAGE:-rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620}
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
 WK=$(mktemp -d); KCFG=$(mktemp)
@@ -39,12 +41,13 @@ cleanup() {
   echo "== cleanup rc=$rc $(now)"
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/pods.txt" 2>&1
-    kc -n "$NS" get cluster,backup,scheduledbackup,objectstore -o yaml > "$OUT/cnpg-objects.yaml" 2>&1
+    kc get cluster,backup,scheduledbackup,objectstore,externalsecret,secretstore -A -o yaml 2>&1 | grep -v '^\s*\(data\|ACCESS\)' > "$OUT/cnpg-objects.yaml"
     if [ $rc != 0 ] || [ $FAILS != 0 ]; then
       kc get events -A --sort-by=.lastTimestamp 2>&1 | tail -200 > "$OUT/events.txt"
       kc -n cnpg-system logs deploy/barman-cloud --tail=200 > "$OUT/plugin.log" 2>&1
       kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=200 > "$OUT/cnpg-operator.log" 2>&1
       kc -n "$NS" logs deploy/rustfs --tail=100 > "$OUT/rustfs.log" 2>&1
+      kc -n external-secrets logs deploy/external-secrets --tail=150 > "$OUT/eso.log" 2>&1
       for p in $(kc -n "$NS" get pods -o name 2>/dev/null | grep "$DB"); do
         kc -n "$NS" logs "$p" --all-containers --tail=150 > "$OUT/$(basename "$p").log" 2>&1
       done
@@ -292,6 +295,98 @@ for c in $DB keycloak-db-restored; do
   kc -n "$NS" get pvc "$c-1" >/dev/null 2>&1 && pass "PVC $c-1 survived helm uninstall" || fail "PVC $c-1 was deleted by helm uninstall"
 done
 kc -n "$NS" get objectstore.barmancloud.cnpg.io "$STORE" >/dev/null 2>&1 && pass "ObjectStore survived helm uninstall" || fail "ObjectStore was deleted by helm uninstall"
+
+step "credentials ONLY through an ExternalSecret (External Secrets Operator $ESO_CHART_VERSION)"
+# The ESO kubernetes provider reads the seeded Secret store-creds (namespace $NS) through a namespaced SecretStore. Chosen over the fake
+# provider because no secret value appears in any manifest, it is a real provider path, and it exercises the key + property mapping.
+# The arm runs in its own namespace, where NO Secret with the credentials exists except the one the ExternalSecret produces.
+kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db keycloak-db-restored --wait=true --timeout=300s >/dev/null 2>&1   # free memory; the explicit delete the README names
+hm repo add eso https://charts.external-secrets.io > "$WK/repo-eso.log" 2>&1 || { cat "$WK/repo-eso.log"; exit 1; }
+hm install external-secrets eso/external-secrets --version "$ESO_CHART_VERSION" -n external-secrets --create-namespace --wait --timeout 8m > "$WK/eso.log" 2>&1 \
+  && pass "external-secrets chart $ESO_CHART_VERSION" || { tail -20 "$WK/eso.log"; die "external-secrets chart"; }
+kc get crd externalsecrets.external-secrets.io >/dev/null 2>&1 && pass "ExternalSecret CRD served (external-secrets.io/v1)" || die "ExternalSecret CRD missing"
+EN=kc-eso
+kc create namespace $EN >/dev/null
+cat > "$WK/eso-store.yaml" <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: store-reader
+  namespace: $EN
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: store-reader
+  namespace: $NS
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["store-creds"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["selfsubjectrulesreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: store-reader
+  namespace: $NS
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: store-reader
+subjects:
+  - kind: ServiceAccount
+    name: store-reader
+    namespace: $EN
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: example-store
+  namespace: $EN
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: $NS
+      server:
+        caProvider:
+          type: ConfigMap
+          name: kube-root-ca.crt
+          key: ca.crt
+      auth:
+        serviceAccount:
+          name: store-reader
+YAML
+kc apply -f "$WK/eso-store.yaml" >/dev/null && pass "SecretStore (kubernetes provider) applied" || die "SecretStore apply"
+waitfor 24 kc -n $EN wait --for=condition=Ready secretstore/example-store --timeout=5s && pass "SecretStore Ready" || { kc -n $EN get secretstore -o yaml | grep -A8 conditions; die "SecretStore not Ready"; }
+E=db.cloudnativepg.backup.objectStore.externalSecret
+hm install keycloak "$WK/keycloak" -n $EN --set keycloak.ingress.enabled=false \
+  --set $P.enabled=true --set $P.destinationPath=s3://backups/keycloak-eso \
+  --set $P.endpointURL=http://rustfs.$NS.svc:9000 \
+  --set $E.enabled=true --set $E.secretStoreRef.kind=SecretStore --set $E.secretStoreRef.name=example-store \
+  --set $E.refreshInterval=10m \
+  --set $E.s3.accessKeyId.key=store-creds --set $E.s3.accessKeyId.property=ACCESS_KEY_ID \
+  --set $E.s3.secretAccessKey.key=store-creds --set $E.s3.secretAccessKey.property=ACCESS_SECRET_KEY \
+  > "$WK/kc-eso.log" 2>&1 && pass "[eso] keycloak chart installed (credentials via ExternalSecret only)" || { tail -20 "$WK/kc-eso.log"; die "[eso] keycloak chart"; }
+ES=keycloak-db-objectstore-credentials
+waitfor 36 kc -n $EN wait --for=condition=Ready externalsecret/$ES --timeout=5s && pass "[eso] ExternalSecret Ready" \
+  || { kc -n $EN get externalsecret $ES -o jsonpath='{.status.conditions}'; echo; die "[eso] ExternalSecret not Ready"; }
+KEYS=$(kc -n $EN get secret $ES -o json | jq -r '.data|keys|sort|join(",")')
+echo "EVIDENCE [eso] produced Secret key names: $KEYS"
+[ "$KEYS" = "ACCESS_KEY_ID,ACCESS_SECRET_KEY" ] && pass "[eso] the produced Secret has the expected key names" || fail "[eso] produced Secret keys are [$KEYS]"
+same() { [ "$(kc -n "$NS" get secret store-creds -o jsonpath="{.data.$1}")" = "$(kc -n $EN get secret $ES -o jsonpath="{.data.$2}")" ]; }
+same ACCESS_KEY_ID ACCESS_KEY_ID && same ACCESS_SECRET_KEY ACCESS_SECRET_KEY && pass "[eso] the produced values equal the remote ones (compared, not printed)" || fail "[eso] produced values differ from the remote ones"
+kc -n $EN get secret store-creds >/dev/null 2>&1 && fail "[eso] control: a hand-made credentials Secret exists in the arm's namespace" || pass "[eso] control: no hand-made credentials Secret in the arm's namespace"
+waitfor 120 kc -n $EN wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[eso] CNPG cluster Ready" || { kc -n $EN get cluster,pods; die "[eso] CNPG cluster not Ready"; }
+waitfor 60 kc -n $EN wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "[eso] ContinuousArchiving True through the ExternalSecret credentials" || fail "[eso] not archiving"
+eso_backup() { kc -n $EN get backup -o json | jq -e '[.items[]|select(.spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
+waitfor 120 eso_backup && pass "[eso] base backup completed through the ExternalSecret credentials" || { kc -n $EN get backup -o wide; fail "[eso] no completed base backup"; }
 
 echo; echo "RESULT fails=$FAILS $(now)"
 exit "$FAILS"

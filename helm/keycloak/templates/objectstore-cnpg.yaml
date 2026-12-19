@@ -8,6 +8,9 @@ Credentials are Secret references ({name, key}) only. Exactly one kind (s3 or go
 */ -}}
 {{- $cnpg := .Values.db.cloudnativepg | default dict }}
 {{- $os := dig "backup" "objectStore" dict $cnpg }}
+{{- if and (not $os.enabled) (dig "externalSecret" "enabled" false $os) }}
+{{- fail "db.cloudnativepg.backup.objectStore.externalSecret.enabled needs db.cloudnativepg.backup.objectStore.enabled (the ExternalSecret produces the object store's credential Secret)" }}
+{{- end }}
 {{- if $os.enabled }}
 {{- if ne .Values.db.provider "cloudnativepg" }}
 {{- fail "db.cloudnativepg.backup.objectStore.enabled applies only to db.provider=cloudnativepg" }}
@@ -31,6 +34,59 @@ Credentials are Secret references ({name, key}) only. Exactly one kind (s3 or go
 {{- if and (ne $k "gkeEnvironment") (not (kindIs "map" $v)) }}
 {{- fail (printf "db.cloudnativepg.backup.objectStore.%s.%s must be a Secret reference {name, key}; a literal value is not accepted" $label $k) }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- /* Credential Secret from an ExternalSecret: validated here, then s3/google are REPLACED by references to the Secret the
+     ExternalSecret produces, so everything below (given-checks, scheme checks, the ObjectStore) is the same path. */ -}}
+{{- $es := $os.externalSecret | default dict }}
+{{- $esName := printf "%s-objectstore-credentials" .Values.db.cloudnativepg.clusterName }}
+{{- $esS3 := $es.s3 | default dict }}
+{{- $esG := $es.google | default dict }}
+{{- $remote := dict }}
+{{- $esUseS3 := false }}
+{{- $esUseGoogle := false }}
+{{- if $es.enabled }}
+{{- $inline := list }}
+{{- range $label, $m := dict "s3.accessKeyId" $s3.accessKeyId "s3.secretAccessKey" $s3.secretAccessKey "s3.region" $s3.region "google.applicationCredentials" $g.applicationCredentials }}
+{{- if or (dig "name" "" ($m | default dict)) (dig "key" "" ($m | default dict)) }}{{ $inline = append $inline $label }}{{ end }}
+{{- end }}
+{{- if $inline }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.externalSecret.enabled produces the credential Secret itself: %s must be empty (a Secret reference of your own and an ExternalSecret are mutually exclusive)" (join ", " $inline)) }}
+{{- end }}
+{{- if $g.gkeEnvironment }}
+{{- fail "db.cloudnativepg.backup.objectStore.google.gkeEnvironment needs no credential Secret: it cannot be combined with externalSecret.enabled" }}
+{{- end }}
+{{- if not (dig "secretStoreRef" "name" "" $es) }}
+{{- fail "db.cloudnativepg.backup.objectStore.externalSecret.secretStoreRef.name is required when externalSecret.enabled" }}
+{{- end }}
+{{- range $label, $m := dict "s3.accessKeyId" $esS3.accessKeyId "s3.secretAccessKey" $esS3.secretAccessKey "s3.region" $esS3.region "google.applicationCredentials" $esG.applicationCredentials }}
+{{- if or (dig "key" "" ($m | default dict)) (dig "property" "" ($m | default dict)) }}
+{{- if not (dig "key" "" $m) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.externalSecret.%s needs the remote key (a property alone names nothing)" $label) }}
+{{- end }}
+{{- $_ := set $remote $label true }}
+{{- end }}
+{{- end }}
+{{- $esUseS3 = or (hasKey $remote "s3.accessKeyId") (hasKey $remote "s3.secretAccessKey") (hasKey $remote "s3.region") }}
+{{- $esUseGoogle = hasKey $remote "google.applicationCredentials" }}
+{{- if and $esUseS3 $esUseGoogle }}
+{{- fail "db.cloudnativepg.backup.objectStore.externalSecret: both an s3 and a google remote key are set; set exactly one credential kind" }}
+{{- end }}
+{{- if not (or $esUseS3 $esUseGoogle) }}
+{{- fail "db.cloudnativepg.backup.objectStore.externalSecret: no remote key set; set s3 (accessKeyId and secretAccessKey) or google (applicationCredentials)" }}
+{{- end }}
+{{- if and $esUseS3 (not (and (hasKey $remote "s3.accessKeyId") (hasKey $remote "s3.secretAccessKey"))) }}
+{{- fail "db.cloudnativepg.backup.objectStore.externalSecret.s3 needs both accessKeyId.key and secretAccessKey.key" }}
+{{- end }}
+{{- $esApi := "external-secrets.io/v1/ExternalSecret" }}
+{{- if not (.Capabilities.APIVersions.Has $esApi) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.externalSecret.enabled needs the kind ExternalSecret (%s), which this cluster does not serve: install the External Secrets Operator (a release serving external-secrets.io/v1) first. For an offline render (helm template) pass --api-versions %s" $esApi $esApi) }}
+{{- end }}
+{{- if $esUseS3 }}
+{{- $s3 = dict "accessKeyId" (dict "name" $esName "key" "ACCESS_KEY_ID") "secretAccessKey" (dict "name" $esName "key" "ACCESS_SECRET_KEY") }}
+{{- if hasKey $remote "s3.region" }}{{ $_ := set $s3 "region" (dict "name" $esName "key" "REGION") }}{{ end }}
+{{- else }}
+{{- $g = dict "applicationCredentials" (dict "name" $esName "key" "credentials.json") }}
 {{- end }}
 {{- end }}
 {{- $given := dict }}
@@ -150,4 +206,41 @@ spec:
     name: {{ .Values.db.cloudnativepg.clusterName }}
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
+{{- if $es.enabled }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $esName }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+  annotations:
+    # Kept with the ObjectStore and the Cluster that still archive through it: removing the release must not remove the
+    # credential the kept Cluster's WAL archiving uses.
+    helm.sh/resource-policy: keep
+spec:
+  refreshInterval: {{ $es.refreshInterval | default "1h" | quote }}
+  secretStoreRef:
+    kind: {{ $es.secretStoreRef.kind | default "ClusterSecretStore" }}
+    name: {{ $es.secretStoreRef.name | quote }}
+  target:
+    name: {{ $esName }}
+    creationPolicy: Owner
+  data:
+    {{- $pairs := list }}
+    {{- if $esUseS3 }}
+    {{- $pairs = list (list "ACCESS_KEY_ID" $esS3.accessKeyId) (list "ACCESS_SECRET_KEY" $esS3.secretAccessKey) }}
+    {{- if hasKey $remote "s3.region" }}{{ $pairs = append $pairs (list "REGION" $esS3.region) }}{{ end }}
+    {{- else }}
+    {{- $pairs = list (list "credentials.json" $esG.applicationCredentials) }}
+    {{- end }}
+    {{- range $pairs }}
+    - secretKey: {{ index . 0 }}
+      remoteRef:
+        key: {{ (index . 1).key | quote }}
+        {{- with (index . 1).property }}
+        property: {{ . | quote }}
+        {{- end }}
+    {{- end }}
+{{- end }}
 {{- end }}
