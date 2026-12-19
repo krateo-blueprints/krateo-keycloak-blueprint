@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Kind end-to-end of a Keycloak UPGRADE: the RELEASED stack (blueprint charts 0.7.0 from oci://ghcr.io/krateo-blueprints/charts:
+# Kind end-to-end of a Keycloak UPGRADE: the RELEASED stack (blueprint charts 0.8.0 from oci://ghcr.io/krateo-blueprints/charts:
 # operator 26.6.3, Keycloak 26.6.3-0.1.2) is installed with CloudNativePG, cert-manager, the barman-cloud plugin and an in-cluster
 # S3-compatible store (RustFS), object-store backups ENABLED; state is seeded; then BOTH charts are upgraded from THIS working tree
 # with `helm upgrade` (operator first, then keycloak; explicit values, never --reuse-values) and everything is read back.
@@ -18,14 +18,14 @@
 # test is that DATA SURVIVES A SERVER UPGRADE, not the KOG. The KOG writes the same objects through the same API.
 #
 #   hack/e2e/upgrade.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
-# Env: OUT (artifact dir, ./out); PREV_CHART_VERSION (0.7.0); TARGET_IMAGE (default: the working tree chart's keycloak.image);
+# Env: OUT (artifact dir, ./out); PREV_CHART_VERSION (0.8.0); TARGET_IMAGE (default: the working tree chart's keycloak.image);
 #      PREV_IMAGE (default: the released chart's keycloak.image); CNPG_CHART_VERSION (0.29.1).
 # Credentials are generated, kept in files of mode 600 and never printed.
 # Output: PASS/FAIL/CHECK/EVIDENCE lines, then SUMMARY FAILS=n. Exit status: the number of FAILed lines (non-zero on a setup error).
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${CLUSTER_NAME:-kc-upgrade-e2e}
-PREV_CHART_VERSION=${PREV_CHART_VERSION:-0.7.0}
+PREV_CHART_VERSION=${PREV_CHART_VERSION:-0.8.0}
 CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.29.1}          # CloudNativePG 1.30.1
 PLUGIN_CHART_VERSION=${PLUGIN_CHART_VERSION:-0.9.0}       # plugin-barman-cloud Helm chart (appVersion v0.16.0)
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.4}
@@ -221,6 +221,7 @@ step "RECORD the state before the upgrade"
 realm_fields > "$WK/realm-pre.json"; echo "EVIDENCE realm fields before: $(jq -c . "$WK/realm-pre.json")"
 api GET /admin/realms/upg/users/$UID_/groups >/dev/null; GRP_PRE=$(jq -c '[.[].path]' "$WK/body"); echo "EVIDENCE user $UID_ groups before: $GRP_PRE"
 api GET /admin/realms/upg/users/$UID_/sessions >/dev/null; SESS_PRE=$(jq 'length' "$WK/body"); echo "EVIDENCE user sessions before: $SESS_PRE"
+PG_IMAGE=$(kc -n "$NS" get cluster.postgresql.cnpg.io $DB -o jsonpath='{.status.image}'); echo "EVIDENCE main Cluster status.image before: $PG_IMAGE"
 MIG_PRE=$(migration $DB); echo "EVIDENCE migration_model before (id version): $MIG_PRE"
 [ "$(jq -r .passwordPolicy "$WK/realm-pre.json")" = "length(12) and notUsername and notEmail and passwordHistory(5)" ] && [ "$(jq -r .failureFactor "$WK/realm-pre.json")" = 5 ] \
   && pass "control: the seeded realm fields read back as seeded" || fail "control: seeded realm fields read back differently"
@@ -309,6 +310,7 @@ db:
       clusterName: keycloak-db-restored
       target:
         time: "$T_PRE"
+      imageName: "$PG_IMAGE"
     serve: recovery
 YAML
 echo "ROLLBACK-RECIPE begin"
@@ -319,14 +321,14 @@ echo "ROLLBACK-RECIPE helm upgrade keycloak $REG/keycloak --version $PREV_CHART_
 echo "ROLLBACK-RECIPE # rollback-values.yaml (the whole difference):"
 sed 's/^/ROLLBACK-RECIPE   /' "$WK/rollback-values.yaml"
 echo "ROLLBACK-RECIPE # T_PRE is a time AFTER a completed base backup and BEFORE the upgrade; the source defaults to the chart's own ObjectStore and serverName ($DB)."
-echo "ROLLBACK-RECIPE # TODO: when the chart has db.cloudnativepg.recovery.imageName (CNPG 1.31 clusters), set it in rollback-values.yaml to the PostgreSQL image of the main Cluster."
+echo "ROLLBACK-RECIPE # imageName is REQUIRED: the main Cluster's status.image read BEFORE the upgrade (kubectl get cluster $DB -o jsonpath='{.status.image}'), so the restore cannot cross a PostgreSQL major version."
 echo "ROLLBACK-RECIPE end"
 hm upgrade keycloak-operator "$REG/keycloak-operator" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/op-values.yaml" > "$WK/op3.log" 2>&1 \
   && pass "helm upgrade keycloak-operator back to the released $PREV_CHART_VERSION" || { tail -20 "$WK/op3.log"; die "operator downgrade"; }
 kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "downgraded operator rollout complete" || die "operator downgrade rollout"
 OPIMG=$(kc -n "$NS" get deploy keycloak-operator -o jsonpath='{.spec.template.spec.containers[0].image}'); echo "EVIDENCE operator after the downgrade: $OPIMG"
 case "$OPIMG" in *":$PREV_OP") pass "operator runs $PREV_OP again";; *) fail "operator image $OPIMG, want $PREV_OP";; esac
-# CRDs are cluster-scoped and the 0.7.0 chart ships two; report exactly what is left (a finding for the recipe, not an assertion)
+# CRDs are cluster-scoped and the 0.8.0 chart ships two; report exactly what is left (a finding for the recipe, not an assertion)
 for crd in keycloaks keycloakrealmimports keycloakoidcclients keycloaksamlclients; do
   if kc get crd $crd.k8s.keycloak.org >/dev/null 2>&1; then
     echo "EVIDENCE CRD $crd.k8s.keycloak.org after the downgrade: present, served versions $(kc get crd $crd.k8s.keycloak.org -o jsonpath='{.spec.versions[*].name}'), schemaFields new-in-$TARGET_OP: schedulingGroup=$(kc get crd $crd.k8s.keycloak.org -o json | jq '[..|objects|select(has("schedulingGroup"))]|length>0')"

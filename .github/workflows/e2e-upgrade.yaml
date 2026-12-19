@@ -1,6 +1,6 @@
 name: e2e-upgrade
 
-# Kind end-to-end of a Keycloak UPGRADE (hack/e2e/upgrade.sh): the RELEASED blueprint charts (0.7.0, operator 26.6.3) are installed
+# Kind end-to-end of a Keycloak UPGRADE (hack/e2e/upgrade.sh): the RELEASED blueprint charts (0.8.0, operator 26.6.3) are installed
 # with CloudNativePG, cert-manager, the barman-cloud plugin and RustFS, state is seeded, then both charts of the working tree are
 # helm-upgraded over it and the data, the policy, the sessions and the backups are read back; then the pre-upgrade point is restored
 # side by side (the documented rollback). Its own workflow: a different stack and time budget from e2e and e2e-backups.
@@ -47,7 +47,7 @@ jobs:
         if: always()
         run: |
           {
-            echo '### Keycloak upgrade end-to-end (released 0.7.0 -> working tree)'
+            echo '### Keycloak upgrade end-to-end (released 0.8.0 -> working tree)'
             echo '```'
             grep -hE '^PASS |^FAIL |^CHECK |^EVIDENCE |^NOTE |^SUMMARY |^ROLLBACK-RECIPE ' "${RUNNER_TEMP}/e2e-upgrade.log" 2>/dev/null || echo "no log"
             echo '```'

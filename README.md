@@ -276,7 +276,7 @@ then the `keycloak` chart, each with explicit values and never `--reuse-values`.
    `db.cloudnativepg.serve: recovery` together with the old `keycloak.image` (see "Restoring to a point in time").
    Changes made after that time are not in the restored database.
 
-CI proves the path: the `e2e-upgrade` job installs the released charts (0.7.0, operator 26.6.3), seeds a realm with session settings,
+CI proves the path: the `e2e-upgrade` job installs the released charts (0.8.0, operator 26.6.3), seeds a realm with session settings,
 password policy and brute-force protection, a confidential client, a group, a user and a live session, upgrades both charts from the
 working tree, and reads everything back (the realm fields identical, the user and group with the same ids, sign-in, the password policy
 still enforced, archiving and a new base backup). It then restores the pre-upgrade point (both charts back to the released ones, with the recovery values) and shows the restored database
