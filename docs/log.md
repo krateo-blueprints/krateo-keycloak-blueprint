@@ -72,6 +72,16 @@ objects behind. The label is now `{{ .Release.Service }}` (renders `Helm`), the 
 those four lines; the selectors still hold only `app.kubernetes.io/name`. No version change; it ships with the
 next release.
 
+## 2026-12-20 — keycloak: recovery needs an explicit PostgreSQL image
+
+**keycloak**: `db.cloudnativepg.recovery.imageName` is required when `recovery.enabled`; the render refuses without it and
+says how to read the source's image (`kubectl get cluster <main> -o jsonpath='{.status.image}'`). A physical restore cannot
+cross a PostgreSQL major, and CloudNativePG 1.31 defaults the image of NEW clusters to PostgreSQL 19 while a cluster created
+earlier keeps the 18 image it was created with (measured in CI, `e2e-cnpg-upgrade`): a recovery Cluster without an image would
+start on 19 against an 18 backup. The recovery Cluster no longer inherits `db.cloudnativepg.imageName`. The main Cluster's
+`imageName` gets no default (a new default could trigger a major upgrade on existing installs); the README recommends pinning
+it to the live `status.image`.
+
 ## 2026-12-20 — keycloak: object-store credential Secret from an ExternalSecret
 
 **keycloak**: `db.cloudnativepg.backup.objectStore.externalSecret` (off by default) renders one External Secrets Operator
