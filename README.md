@@ -88,12 +88,14 @@ object store through the **CloudNativePG barman-cloud plugin** (CNPG-I), so the 
 moment inside the retention window. It is the supported replacement for the in-tree `spec.backup.barmanObjectStore`.
 
 **Cluster prerequisites** (once, beside CloudNativePG): CloudNativePG **>= 1.30**, **cert-manager**, and the plugin
-installed in the operator's namespace. Tested with **plugin-barman-cloud v0.16.0** (the latest release; it requires
-CloudNativePG 1.30 or later, tested on 1.30.1) and cert-manager v1.21.4:
+installed in the operator's namespace. Tested with **plugin-barman-cloud v0.16.0** (the latest release; it requires CloudNativePG 1.30 or later, tested on
+1.30.1) and cert-manager v1.21.4, installed from upstream's Helm chart `plugin-barman-cloud` 0.9.0 (appVersion v0.16.0) into the
+CloudNativePG operator's namespace, with its default certificate settings (it creates its own cert-manager Issuer and
+Certificates):
 
 ```bash
-kubectl apply -f https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v0.16.0/manifest.yaml
-kubectl -n cnpg-system rollout status deploy/barman-cloud
+helm repo add cnpg-charts https://cloudnative-pg.github.io/charts
+helm install plugin-barman-cloud cnpg-charts/plugin-barman-cloud --version 0.9.0 -n cnpg-system --wait
 ```
 
 Enabled, the chart refuses to render when `barmancloud.cnpg.io/v1/ObjectStore` is not served, naming the plugin; for an

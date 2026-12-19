@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Kind end-to-end of the Keycloak database object-store backups and point-in-time recovery (CNPG barman-cloud plugin).
-# Stack: cert-manager, CloudNativePG (chart 0.29.1 = 1.30.1), plugin-barman-cloud v0.16.0, an in-cluster RustFS (S3
+# Stack: cert-manager, CloudNativePG (chart 0.29.1 = 1.30.1), plugin-barman-cloud (Helm chart 0.9.0 = v0.16.0), an in-cluster RustFS (S3
 # compatible), then THIS working tree's keycloak chart with db.cloudnativepg.backup.objectStore enabled.
 #
 #   install -> WAL archiving OK -> immediate base backup completed -> row A -> timestamp T -> row B -> WAL switch
@@ -18,7 +18,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${CLUSTER_NAME:-kc-backups-e2e}
 CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.29.1}          # CloudNativePG 1.30.1
-PLUGIN_VERSION=${PLUGIN_VERSION:-v0.16.0}                 # plugin-barman-cloud
+PLUGIN_CHART_VERSION=${PLUGIN_CHART_VERSION:-0.9.0}       # plugin-barman-cloud Helm chart (appVersion v0.16.0)
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.4}
 ESO_CHART_VERSION=${ESO_CHART_VERSION:-3.0.0}               # External Secrets Operator v3.0.0 (serves external-secrets.io/v1 only)
 RUSTFS_IMAGE=${RUSTFS_IMAGE:-rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620}
@@ -44,7 +44,7 @@ cleanup() {
     kc get cluster,backup,scheduledbackup,objectstore,externalsecret,secretstore -A -o yaml 2>&1 | grep -v '^\s*\(data\|ACCESS\)' > "$OUT/cnpg-objects.yaml"
     if [ $rc != 0 ] || [ $FAILS != 0 ]; then
       kc get events -A --sort-by=.lastTimestamp 2>&1 | tail -200 > "$OUT/events.txt"
-      kc -n cnpg-system logs deploy/barman-cloud --tail=200 > "$OUT/plugin.log" 2>&1
+      kc -n cnpg-system logs deploy/plugin-barman-cloud --tail=200 > "$OUT/plugin.log" 2>&1
       kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=200 > "$OUT/cnpg-operator.log" 2>&1
       kc -n "$NS" logs deploy/rustfs --tail=100 > "$OUT/rustfs.log" 2>&1
       kc -n external-secrets logs deploy/external-secrets --tail=150 > "$OUT/eso.log" 2>&1
@@ -81,10 +81,15 @@ hm repo add cnpg https://cloudnative-pg.github.io/charts > "$WK/repo.log" 2>&1 |
 hm install cnpg cnpg/cloudnative-pg --version "$CNPG_CHART_VERSION" -n cnpg-system --create-namespace --wait --timeout 8m > "$WK/cnpg.log" 2>&1 \
   && pass "cloudnative-pg chart $CNPG_CHART_VERSION" || { tail -20 "$WK/cnpg.log"; die "cloudnative-pg chart"; }
 
-step "barman-cloud plugin $PLUGIN_VERSION"
-kc apply -f "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/$PLUGIN_VERSION/manifest.yaml" > "$WK/plugin.log" 2>&1 || { tail "$WK/plugin.log"; die "plugin apply"; }
-kc -n cnpg-system rollout status deploy/barman-cloud --timeout=300s >/dev/null || die "plugin not Ready"
-kc get crd objectstores.barmancloud.cnpg.io >/dev/null 2>&1 && pass "plugin $PLUGIN_VERSION Ready, ObjectStore CRD served" || die "ObjectStore CRD missing"
+step "barman-cloud plugin Helm chart $PLUGIN_CHART_VERSION"
+# From upstream's chart, into the CNPG operator's namespace, with its default certificate settings (it creates its own
+# cert-manager Issuer and server/client Certificates).
+hm repo add cnpg-charts https://cloudnative-pg.github.io/charts > "$WK/repo-plugin.log" 2>&1 || { cat "$WK/repo-plugin.log"; exit 1; }
+hm install plugin-barman-cloud cnpg-charts/plugin-barman-cloud --version "$PLUGIN_CHART_VERSION" -n cnpg-system --wait --timeout 8m > "$WK/plugin.log" 2>&1 \
+  && pass "plugin-barman-cloud chart $PLUGIN_CHART_VERSION installed" || { tail -20 "$WK/plugin.log"; die "plugin chart"; }
+kc -n cnpg-system wait --for=condition=Available deploy/plugin-barman-cloud --timeout=300s >/dev/null && pass "plugin Deployment Available" || die "plugin Deployment not Available"
+kc -n cnpg-system wait --for=condition=Ready certificate/barman-cloud-server certificate/barman-cloud-client --timeout=120s >/dev/null 2>&1 && pass "plugin's own cert-manager Certificates Ready" || fail "plugin Certificates not Ready"
+kc get crd objectstores.barmancloud.cnpg.io >/dev/null 2>&1 && pass "ObjectStore CRD served (barmancloud.cnpg.io)" || die "ObjectStore CRD missing"
 
 step "S3-compatible store (RustFS) and test credentials"
 kc create namespace "$NS" >/dev/null
