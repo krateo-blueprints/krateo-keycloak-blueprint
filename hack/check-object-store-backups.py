@@ -5,7 +5,7 @@
    identical to the render with the whole `objectStore`, `recovery` and `serve` keys ABSENT from values (what an
    upgrade with --reuse-values from an older release gives). Also with recovery.* set but not enabled.
    POSITIVE CONTROL: the enabled render differs from the absent-keys render.
-2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.8.0) every render with
+2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.9.0) every render with
    externalSecret off is byte-identical: the default, objectStore enabled (s3), with recovery, with the checksum and
    addressing passthroughs. POSITIVE CONTROLS: a render with one value changed differs from the release's, and an
    ExternalSecret render differs from it.
@@ -100,7 +100,7 @@ def expect_fail(chart, label, needle, *args, api=True):
 
 
 work = Path(tempfile.mkdtemp(prefix="osbk-"))
-tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.8.0"
+tag = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_TAG")) or "0.9.0"
 try:
     chart = stamped("helm/keycloak", str(work / "head"))
     absent = keys_absent(work, chart)
@@ -121,9 +121,13 @@ try:
         errors.append("positive control (1): the enabled render equals the absent-keys render")
     # 2. only the keep annotation differs from the last release
     base = tag_chart(work, tag)
+    # The default server image moves with a Keycloak bump and is not what this gate is about: render head and release with the
+    # release's image, so only the object-store changes can differ.
+    PIN.extend(["--set", "keycloak.image=" + yaml.safe_load((Path(base) / "values.yaml").read_text())["keycloak"]["image"]])
     rcb, basetxt, errb = render(base, api=False)
     if rcb:
         sys.exit(f"::error::render of tag {tag} failed: {errb[:200]}")
+    _, head, _ = render(chart, api=False)
     if head != basetxt:
         errors.append(f"the default render differs from {tag}")
     cases = {

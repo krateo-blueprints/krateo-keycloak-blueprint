@@ -3,12 +3,13 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   annotations:
-    app.quarkus.io/quarkus-version: 3.33.2
+    app.quarkus.io/quarkus-version: 3.40.2
+    app.quarkus.io/commit-id: 877a59c2b810b774b743818e805d132983803b0c
     app.quarkus.io/vcs-uri: https://github.com/keycloak/keycloak.git
-    app.quarkus.io/build-timestamp: 2026-06-25 - 08:27:10 +0000
+    app.quarkus.io/build-timestamp: 2026-12-15 - 15:58:09 +0000
   labels:
     app.kubernetes.io/name: keycloak-operator
-    app.kubernetes.io/version: 26.6.3
+    app.kubernetes.io/version: 26.8.3
     app.kubernetes.io/managed-by: {{ .Release.Service }}
   name: keycloak-operator
   namespace: {{ .Release.Namespace }}
@@ -32,7 +33,7 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/name: keycloak-operator
-    app.kubernetes.io/version: 26.6.3
+    app.kubernetes.io/version: 26.8.3
   name: keycloakrealmimportcontroller-cluster-role
 rules:
   - apiGroups:
@@ -78,7 +79,30 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/name: keycloak-operator
-    app.kubernetes.io/version: 26.6.3
+    app.kubernetes.io/version: 26.8.3
+  name: keycloaksamlclientcontroller-cluster-role
+rules:
+  - apiGroups:
+      - k8s.keycloak.org
+    resources:
+      - keycloaksamlclients
+      - keycloaksamlclients/status
+      - keycloaksamlclients/finalizers
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+      - update
+      - create
+      - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: keycloak-operator
+    app.kubernetes.io/version: 26.8.3
   name: keycloakcontroller-cluster-role
 rules:
   - apiGroups:
@@ -165,6 +189,49 @@ rules:
       - get
       - list
       - watch
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
+  - apiGroups:
+      - ""
+    resources:
+      - pods/log
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: keycloak-operator
+    app.kubernetes.io/version: 26.8.3
+  name: keycloakoidcclientcontroller-cluster-role
+rules:
+  - apiGroups:
+      - k8s.keycloak.org
+    resources:
+      - keycloakoidcclients
+      - keycloakoidcclients/status
+      - keycloakoidcclients/finalizers
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+      - update
+      - create
+      - delete
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -182,117 +249,11 @@ subjects:
     namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  labels:
-    app.kubernetes.io/name: keycloak-operator
-  name: keycloak-operator-role
-  namespace: {{ .Release.Namespace }}
-rules:
-  - apiGroups:
-      - apps
-    resources:
-      - statefulsets
-    verbs:
-      - get
-      - list
-      - watch
-      - create
-      - delete
-      - patch
-      - update
-  - apiGroups:
-      - ""
-    resources:
-      - configmaps
-    verbs:
-      - get
-      - list
-      - watch
-  - apiGroups:
-      - ""
-    resources:
-      - secrets
-      - services
-    verbs:
-      - get
-      - list
-      - watch
-      - create
-      - delete
-      - patch
-      - update
-  - apiGroups:
-      - ""
-    resources:
-      - pods
-    verbs:
-      - list
-  - apiGroups:
-      - ""
-    resources:
-      - pods/log
-    verbs:
-      - get
-  - apiGroups:
-      - batch
-    resources:
-      - jobs
-    verbs:
-      - get
-      - list
-      - watch
-      - create
-      - delete
-      - patch
-      - update
-  - apiGroups:
-      - networking.k8s.io
-    resources:
-      - ingresses
-    verbs:
-      - get
-      - list
-      - watch
-      - create
-      - delete
-      - patch
-      - update
-  - apiGroups:
-      - monitoring.coreos.com
-    resources:
-      - servicemonitors
-    verbs:
-      - create
-      - delete
-      - get
-      - list
-      - update
-      - watch
-      - patch
----
-apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/name: keycloak-operator
-  name: keycloak-operator-role-binding
-  namespace: {{ .Release.Namespace }}
-roleRef:
-  kind: Role
-  apiGroup: rbac.authorization.k8s.io
-  name: keycloak-operator-role
-subjects:
-  - kind: ServiceAccount
-    name: keycloak-operator
-    namespace: {{ .Release.Namespace }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  labels:
-    app.kubernetes.io/name: keycloak-operator
-    app.kubernetes.io/version: 26.6.3
+    app.kubernetes.io/version: 26.8.3
   name: keycloakrealmimportcontroller-role-binding
   namespace: {{ .Release.Namespace }}
 roleRef:
@@ -309,7 +270,24 @@ kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/name: keycloak-operator
-    app.kubernetes.io/version: 26.6.3
+    app.kubernetes.io/version: 26.8.3
+  name: keycloaksamlclientcontroller-role-binding
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  apiGroup: rbac.authorization.k8s.io
+  name: keycloaksamlclientcontroller-cluster-role
+subjects:
+  - kind: ServiceAccount
+    name: keycloak-operator
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: keycloak-operator
+    app.kubernetes.io/version: 26.8.3
   name: keycloakcontroller-role-binding
   namespace: {{ .Release.Namespace }}
 roleRef:
@@ -326,7 +304,24 @@ kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/name: keycloak-operator
-    app.kubernetes.io/version: 26.6.3
+    app.kubernetes.io/version: 26.8.3
+  name: keycloakoidcclientcontroller-role-binding
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  apiGroup: rbac.authorization.k8s.io
+  name: keycloakoidcclientcontroller-cluster-role
+subjects:
+  - kind: ServiceAccount
+    name: keycloak-operator
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: keycloak-operator
+    app.kubernetes.io/version: 26.8.3
   name: keycloak-operator-view
   namespace: {{ .Release.Namespace }}
 roleRef:
@@ -342,12 +337,13 @@ apiVersion: v1
 kind: Service
 metadata:
   annotations:
-    app.quarkus.io/quarkus-version: 3.33.2
+    app.quarkus.io/quarkus-version: 3.40.2
+    app.quarkus.io/commit-id: 877a59c2b810b774b743818e805d132983803b0c
     app.quarkus.io/vcs-uri: https://github.com/keycloak/keycloak.git
-    app.quarkus.io/build-timestamp: 2026-06-25 - 08:27:10 +0000
+    app.quarkus.io/build-timestamp: 2026-12-15 - 15:58:09 +0000
   labels:
     app.kubernetes.io/name: keycloak-operator
-    app.kubernetes.io/version: 26.6.3
+    app.kubernetes.io/version: 26.8.3
     app.kubernetes.io/managed-by: {{ .Release.Service }}
   name: keycloak-operator
   namespace: {{ .Release.Namespace }}
@@ -365,12 +361,13 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   annotations:
-    app.quarkus.io/quarkus-version: 3.33.2
+    app.quarkus.io/quarkus-version: 3.40.2
+    app.quarkus.io/commit-id: 877a59c2b810b774b743818e805d132983803b0c
     app.quarkus.io/vcs-uri: https://github.com/keycloak/keycloak.git
-    app.quarkus.io/build-timestamp: 2026-06-25 - 08:27:10 +0000
+    app.quarkus.io/build-timestamp: 2026-12-15 - 15:58:09 +0000
   labels:
     app.kubernetes.io/name: keycloak-operator
-    app.kubernetes.io/version: 26.6.3
+    app.kubernetes.io/version: 26.8.3
     app.kubernetes.io/managed-by: {{ .Release.Service }}
   name: keycloak-operator
   namespace: {{ .Release.Namespace }}
@@ -382,13 +379,14 @@ spec:
   template:
     metadata:
       annotations:
-        app.quarkus.io/quarkus-version: 3.33.2
+        app.quarkus.io/quarkus-version: 3.40.2
+        app.quarkus.io/commit-id: 877a59c2b810b774b743818e805d132983803b0c
         app.quarkus.io/vcs-uri: https://github.com/keycloak/keycloak.git
-        app.quarkus.io/build-timestamp: 2026-06-25 - 08:27:10 +0000
+        app.quarkus.io/build-timestamp: 2026-12-15 - 15:58:09 +0000
       labels:
         app.kubernetes.io/managed-by: {{ .Release.Service }}
         app.kubernetes.io/name: keycloak-operator
-        app.kubernetes.io/version: 26.6.3
+        app.kubernetes.io/version: 26.8.3
     spec:
       containers:
         - env:
@@ -396,13 +394,19 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: kc.operator.keycloak.image
+              value: {{ .Values.keycloakImage | quote }}
             - name: RELATED_IMAGE_KEYCLOAK
               value: {{ .Values.keycloakImage | quote }}
             # Which namespace(s) each controller reconciles. Sourced from
             # .Values.watchNamespaces (upstream default was JOSDK_WATCH_CURRENT).
             - name: QUARKUS_OPERATOR_SDK_CONTROLLERS_KEYCLOAKREALMIMPORTCONTROLLER_NAMESPACES
               value: {{ .Values.watchNamespaces | quote }}
+            - name: QUARKUS_OPERATOR_SDK_CONTROLLERS_KEYCLOAKSAMLCLIENTCONTROLLER_NAMESPACES
+              value: {{ .Values.watchNamespaces | quote }}
             - name: QUARKUS_OPERATOR_SDK_CONTROLLERS_KEYCLOAKCONTROLLER_NAMESPACES
+              value: {{ .Values.watchNamespaces | quote }}
+            - name: QUARKUS_OPERATOR_SDK_CONTROLLERS_KEYCLOAKOIDCCLIENTCONTROLLER_NAMESPACES
               value: {{ .Values.watchNamespaces | quote }}
           image: {{ printf "%s:%s" .Values.image.repository (.Values.image.tag | toString) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -433,11 +437,11 @@ spec:
             timeoutSeconds: 10
           resources:
             limits:
+              memory: 450Mi
               cpu: 700m
-              memory: 450Mi
             requests:
-              cpu: 300m
               memory: 450Mi
+              cpu: 300m
           startupProbe:
             failureThreshold: {{ .Values.startupProbe.failureThreshold }}
             httpGet:
@@ -449,3 +453,4 @@ spec:
             successThreshold: 1
             timeoutSeconds: 10
       serviceAccountName: keycloak-operator
+      terminationGracePeriodSeconds: 10
