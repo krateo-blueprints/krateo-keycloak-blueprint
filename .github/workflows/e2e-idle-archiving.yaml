@@ -1,0 +1,59 @@
+name: e2e-idle-archiving
+
+# RECORD-ONLY measurement (hack/e2e/idle-archiving.sh): the longest gap between two archived WAL files of an IDLE Keycloak + CloudNativePG
+# install with the object store on. It decides the default of db.cloudnativepg.backup.objectStore.alerts.absenceWindow. It asserts only that
+# the install comes up and archives at least once. Run on demand, and on a pull request that touches its own files or the alert template.
+# No secrets: the store and its credentials live and die inside the kind cluster.
+on:
+  pull_request:
+    paths:
+      - "hack/e2e/idle-archiving.sh"
+      - "hack/e2e/lib.sh"
+      - ".github/workflows/e2e-idle-archiving.yaml"
+      - "helm/keycloak/templates/alert-archiving.yaml"
+  workflow_dispatch:
+    inputs:
+      idle_minutes:
+        description: "Minutes to leave the install idle"
+        required: false
+        default: "45"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-idle-archiving:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Idle install, record the archive gaps
+        timeout-minutes: 80
+        env:
+          OUT: ${{ runner.temp }}/out
+          IDLE_MINUTES: ${{ inputs.idle_minutes || '45' }}
+        run: hack/e2e/idle-archiving.sh 2>&1 | tee "${RUNNER_TEMP}/idle.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summary (the measurement)
+        if: always()
+        run: |
+          {
+            echo '### Idle archiving gaps'
+            echo '```'
+            grep -hE '^PASS |^FAIL |^EVIDENCE |^RESULT ' "${RUNNER_TEMP}/idle.log" 2>/dev/null | grep -v 'EVIDENCE   [0-9]' || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-idle-archiving
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
