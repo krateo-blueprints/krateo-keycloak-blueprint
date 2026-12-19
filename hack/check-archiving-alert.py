@@ -138,7 +138,7 @@ try:
             errors.append(f"failures where wrong: {f['spec']['where']}")
         if s["spec"]["where"] != scope + " AND JSONExtractString(Body, 'msg') = 'Archived WAL file'":
             errors.append(f"absence where wrong: {s['spec']['where']}")
-        if (f["spec"]["thresholdType"], f["spec"]["threshold"], f["spec"]["interval"]) != ("above", 3, "15m"):
+        if (f["spec"]["thresholdType"], f["spec"]["threshold"], f["spec"]["interval"]) != ("above", 6, "15m"):
             errors.append(f"failures defaults wrong: {f['spec']}")
         if (s["spec"]["thresholdType"], s["spec"]["threshold"], s["spec"]["interval"]) != ("below", 1, "15m"):
             errors.append(f"absence defaults wrong: {s['spec']}")

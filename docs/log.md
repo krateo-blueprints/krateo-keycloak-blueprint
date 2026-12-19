@@ -11,6 +11,17 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — backups: alert when WAL archiving fails or stops
+
+**keycloak**: `db.cloudnativepg.backup.objectStore.alerts` (`enabled` default false, `interval` 15m, `failureThreshold` 6, `absenceWindow` 15m,
+`runbook`) renders two `Alert` objects (`observability.krateo.io/v1alpha1`): `<clusterName>-wal-archiving-failing` counts the plugin
+sidecar's `Failed archiving WAL: PostgreSQL will retry` lines, `<clusterName>-wal-archiving-stopped` fires when no `Archived WAL file`
+line is seen in `absenceWindow` (alert-provider has `thresholdType: below` for a log count; a metric alert has no absence, so logs it is).
+Gap closed: archiving could stop while the base backups still succeeded, silently stretching the real RPO to the last base backup, up to 24 h.
+Off by default, the render is byte-identical to 0.10.0; the CRD is not installed by the chart (`alert-provider-crds`). The predicates were run
+by clickhouse-local over the real logs of a healthy, a credential-broken and a restored archiving window in e2e-backups; HyperDX itself is not in CI.
+Not tested: a database idle for the whole window (WAL switches on `archive_timeout` only after WAL activity).
+
 ## 2026-12-19 — Keycloak 26.8.3: operator, server image, CRDs and an upgrade e2e (security)
 
 Keycloak 26.6.3 carries GHSA-4gv3-mc9p-5wqc (critical). `helm/keycloak-operator` re-vendors keycloak-k8s-resources 26.8.3 (appVersion,
