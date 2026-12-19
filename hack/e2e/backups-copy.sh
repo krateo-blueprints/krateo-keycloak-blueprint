@@ -22,8 +22,9 @@ mkdir -p "$WK/rc"
 curl -fsSL -o "$WK/rc.tgz" "https://github.com/rustfs/cli/releases/download/v$RC_VERSION/rustfs-cli-linux-amd64-v$RC_VERSION.tar.gz" || die "download rc $RC_VERSION"
 echo "$RC_SHA256_LINUX_AMD64  $WK/rc.tgz" | sha256sum -c - >/dev/null || die "rc $RC_VERSION checksum mismatch"
 tar -xzf "$WK/rc.tgz" -C "$WK/rc" && [ -x "$WK/rc/rc" ] || die "rc archive has no rc binary"
-python3 -m venv "$WK/venv" && "$WK/venv/bin/pip" install --quiet "boto3==$BOTO3_VERSION" || die "boto3 install"
-pass "rc $RC_VERSION (sha256 verified) and boto3 $BOTO3_VERSION ready"
+# the Object Lock arm (backups.sh) may already have made the venv with boto3
+{ [ -x "$WK/venv/bin/python" ] && "$WK/venv/bin/python" -c 'import boto3' 2>/dev/null; } || { python3 -m venv "$WK/venv" && "$WK/venv/bin/pip" install --quiet "boto3==$BOTO3_VERSION"; } || die "boto3 install"
+pass "rc $RC_VERSION (sha256 verified) and boto3 ready"
 kc -n "$NS" port-forward svc/rustfs 19000:9000 > "$WK/pf.log" 2>&1 &
 PF=$!
 waitfor 12 curl -s -o /dev/null http://127.0.0.1:19000/ && pass "port-forward to RustFS" || { cat "$WK/pf.log"; die "port-forward to RustFS"; }
@@ -36,7 +37,7 @@ s3root() { s3 "$ROOT_AK" "$ROOT_SK" "$@"; }
 PFX=keycloak            # the path part of every destinationPath; the server folder below it is $DB
 
 step "move / copy arms: free memory, the namespace and the first values file"
-for ns in kc-existing; do kc -n $ns delete cluster.postgresql.cnpg.io --all --wait=true --timeout=300s >/dev/null 2>&1; done
+for ns in kc-existing kc-lock; do kc -n $ns delete cluster.postgresql.cnpg.io --all --wait=true --timeout=300s >/dev/null 2>&1; done
 kc create namespace $MN >/dev/null
 kc -n "$NS" get secret store-creds -o json | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.namespace,.metadata.ownerReferences,.metadata.managedFields)' | kc -n $MN apply -f - >/dev/null \
   && pass "[move] credential Secret copied (values not printed)" || die "[move] copy of store-creds"
