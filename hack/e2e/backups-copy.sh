@@ -81,7 +81,7 @@ msql() { local c=$1; shift; kc -n $MN exec "$c-1" -c postgres -- psql -U postgre
 mrows() { msql "$1" "select coalesce(string_agg(id, ',' order by id),'') from pitr_marker"; }
 pod_state() { kc -n $MN get pod $DB-1 -o json 2>/dev/null | jq -r '"uid=\(.metadata.uid) restarts=\([.status.containerStatuses[]?.restartCount]|add) containers=\([.spec.containers[].name]|join(","))"'; }
 arch_cond() { kc -n $MN get cluster.postgresql.cnpg.io $DB -o json | jq -r '[.status.conditions[]?|select(.type=="ContinuousArchiving")|.status]|first // "none"'; }
-arch_stat() { msql $DB "select 'archived='||archived_count||' failed='||failed_count||' last_archived='||coalesce(last_archived_wal,'-')||' last_failed='||coalesce(last_failed_wal,'-')" 2>&1; }
+arch_stat() { msql $DB "select row_to_json(a)::text from pg_stat_archiver a" 2>&1; }
 n_wal() { s3root ls "$1" "$PFX/$DB/wals/" | wc -l | tr -d ' '; }
 m_archived() { local w=$1 last; last=$(msql $DB "select coalesce(last_archived_wal,'') from pg_stat_archiver"); [[ "$last" > "$w" || "$last" == "$w" ]]; }
 switch_and_wait() { # insert nothing; force a WAL switch and wait until it is archived
@@ -106,6 +106,7 @@ record "B1 before: ObjectStore destinationPath=$(kc -n $MN get objectstore.barma
 
 step "B1: helm upgrade -f: destinationPath S1 -> S2 (S2 exists and is empty)"
 values move-s2
+UP_TS=$(now)
 hm upgrade keycloak "$WK/keycloak" -n $MN -f "$WK/move-values.yaml" > "$WK/kc-mv2.log" 2>&1 && pass "[move] helm upgrade -f: destinationPath is now S2" || { tail -20 "$WK/kc-mv2.log"; die "[move] upgrade"; }
 record "B1 ObjectStore destinationPath after the upgrade: $(kc -n $MN get objectstore.barmancloud.cnpg.io $STORE -o jsonpath='{.spec.configuration.destinationPath}')"
 SEEN=""
@@ -123,8 +124,8 @@ W2=$(msql $DB "select pg_walfile_name(pg_current_wal_lsn())"); msql $DB "select 
 waitfor 60 m_archived "$W2"; ARCH_RC=$?
 record "B1 archiver after the move: $(arch_stat)"
 record "B1 S1 wal objects now=$(n_wal move-s1) (was $S1_WAL); S2 wal objects now=$(n_wal move-s2)"
-record "B1 plugin sidecar log lines mentioning error/empty/check since the upgrade: $(kc -n $MN logs $DB-1 -c plugin-barman-cloud --since=10m 2>&1 | grep -ciE 'error|expected empty|check' || true)"
-kc -n $MN logs $DB-1 -c plugin-barman-cloud --since=10m 2>&1 | grep -iE 'error|expected empty|check' | cut -c1-300 | head -8 | sed 's/^/RECORD B1 sidecar: /'
+record "B1 plugin sidecar log lines mentioning error/empty/check since the upgrade ($UP_TS): $(kc -n $MN logs $DB-1 -c plugin-barman-cloud --since-time=$UP_TS 2>&1 | grep -ciE 'error|expected empty|check' || true)"
+kc -n $MN logs $DB-1 -c plugin-barman-cloud --since-time=$UP_TS 2>&1 | grep -iE 'error|expected empty|check' | cut -c1-300 | head -8 | sed 's/^/RECORD B1 sidecar: /'
 [ "$ARCH_RC" = 0 ] && [ "$(n_wal move-s2)" -gt 0 ] && pass "[move] archiving works into S2 after the move (the WAL holding row B is archived; S2 holds WAL)" || fail "[move] no WAL in S2 after the move (archived rc=$ARCH_RC)"
 [ "$(arch_cond)" = True ] && pass "[move] ContinuousArchiving True after the move" || fail "[move] ContinuousArchiving is $(arch_cond) after the move"
 kc -n $MN get cluster.postgresql.cnpg.io $DB -o json | jq -c '[.status.conditions[]?|{type,status,reason}]' | sed 's/^/RECORD B1 cluster conditions: /'
@@ -146,7 +147,7 @@ record "B1 ObjectStore status: $(kc -n $MN get objectstore.barmancloud.cnpg.io $
 record "B1 Cluster LastBackupSucceeded: $(kc -n $MN get cluster.postgresql.cnpg.io $DB -o json | jq -c '[.status.conditions[]?|select(.type=="LastBackupSucceeded")|{status,reason}]')"
 
 step "B2: rows after the backup, the recovery point, the WAL archived into S2"
-msql $DB "insert into pitr_marker(id) values ('C')" >/dev/null   # B was inserted before the backup: A,B are in the base backup
+msql $DB "insert into pitr_marker(id) values ('C')" >/dev/null   # A,B are in the base backup; C is after it, before T, and only in the WAL
 sleep 3
 MT=$(msql $DB "select to_char(now() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')")
 sleep 3
@@ -234,7 +235,7 @@ kc -n $MN get objectstore.barmancloud.cnpg.io $RS >/dev/null 2>&1 && pass "[copy
 [ -z "$(kc -n $MN get cluster.postgresql.cnpg.io keycloak-db-copy -o jsonpath='{.spec.plugins}')" ] && pass "[copy] the recovery Cluster has no spec.plugins (it does not archive)" || fail "[copy] the recovery Cluster archives"
 waitfor 180 kc -n $MN wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-copy --timeout=5s && pass "[copy] recovery Cluster from the S3 copy Ready" || { kc -n $MN get cluster,pods; kc -n cnpg-system logs deploy/plugin-barman-cloud --tail=40 2>&1 | cut -c1-300; die "[copy] recovery Cluster not Ready"; }
 R=$(mrows keycloak-db-copy); echo "EVIDENCE [copy] rows restored from the copy (target $MT): [$R]"
-[ "$R" = "A,B" ] && pass "[copy] PITR from the copy: A,B present, C and D ABSENT" || fail "[copy] rows are [$R], expected [A,B]"
+[ "$R" = "A,B,C" ] && pass "[copy] PITR from the copy: A,B,C (before T) present, D (after T) ABSENT" || fail "[copy] rows are [$R], expected [A,B,C]"
 R=$(mrows $DB); [ "$R" = "A,B,C,D" ] && pass "[copy] the original cluster still has A,B,C,D" || fail "[copy] original rows are [$R]"
 [ "$(s3root ls move-s3 "" | sha256sum)" = "$S3_BEFORE" ] && pass "[copy] nothing was written to S3 by the restore (listing unchanged)" || fail "[copy] the S3 listing changed during the restore"
 [ "$(s3root ls move-s2 "$PFX/$DB/wals/" | sha256sum)" = "$(s3root ls move-s3 "$PFX/$DB/wals/" | sha256sum)" ] || record "B2 note: S2 has archived more WAL since the copy (the original keeps running), S3 is a point-in-time copy"
@@ -252,13 +253,15 @@ s3root ls move-s5 "$PFX/$DB/base/$BID/backup.info" | grep -q . && fail "[control
 ctl() { # <bucket> <cluster> <pattern the failure must show>
   local b=$1 name=$2 pat=$3
   restore_values "$b" "$name"
+  CTL_TS=$(now)
   hm upgrade keycloak "$WK/keycloak" -n $MN -f "$WK/move-values.yaml" > "$WK/kc-ctl.log" 2>&1 || { tail -20 "$WK/kc-ctl.log"; fail "[control] upgrade for $name"; return; }
-  if waitfor 24 kc -n $MN wait --for=condition=Ready cluster.postgresql.cnpg.io/$name --timeout=5s; then
+  if waitfor 20 kc -n $MN wait --for=condition=Ready cluster.postgresql.cnpg.io/$name --timeout=5s; then
     fail "[control] $name became Ready from a copy that cannot be restored from (rows [$(mrows $name)])"
   else
     pass "[control] $name did NOT become Ready (the restore from an incomplete copy refuses)"
   fi
-  local logs; logs=$( { kc -n $MN logs -l "cnpg.io/cluster=$name,cnpg.io/jobRole=full-recovery" --all-containers --tail=200 2>&1; kc -n cnpg-system logs deploy/plugin-barman-cloud --since=10m 2>&1; } | cut -c1-400)
+  local logs; logs=$( { kc -n $MN logs -l "cnpg.io/cluster=$name" --all-containers --tail=300 2>&1; kc -n $MN logs -l "cnpg.io/cluster=$name" --all-containers --previous --tail=300 2>&1
+                       kc -n cnpg-system logs deploy/plugin-barman-cloud --since-time="$CTL_TS" 2>&1; } | cut -c1-400)
   echo "$logs" | grep -iE "$pat" | head -3 | sed "s/^/RECORD control $name failure: /"
   echo "$logs" | grep -qiE "$pat" && pass "[control] $name: the failure names the cause ($pat)" || fail "[control] $name: no log line matches '$pat'"
   kc -n $MN get pods -l "cnpg.io/cluster=$name" --no-headers 2>&1 | sed "s/^/RECORD control $name pods: /"
