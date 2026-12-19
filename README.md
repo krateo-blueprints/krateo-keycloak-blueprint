@@ -88,8 +88,8 @@ object store through the **CloudNativePG barman-cloud plugin** (CNPG-I), so the 
 moment inside the retention window. It is the supported replacement for the in-tree `spec.backup.barmanObjectStore`.
 
 **Cluster prerequisites** (once, beside CloudNativePG): CloudNativePG **>= 1.30**, **cert-manager**, and the plugin
-installed in the operator's namespace. Tested with **plugin-barman-cloud v0.16.0** (the latest release; it requires CloudNativePG 1.30 or later, tested on
-1.30.1) and cert-manager v1.21.4, installed from upstream's Helm chart `plugin-barman-cloud` 0.9.0 (appVersion v0.16.0) into the
+installed in the operator's namespace. Tested with **plugin-barman-cloud v0.16.0** (the latest release; it requires CloudNativePG 1.30 or later, tested on 1.30.1 and 1.31.0 in CI)
+and cert-manager v1.21.4, installed from upstream's Helm chart `plugin-barman-cloud` 0.9.0 (appVersion v0.16.0) into the
 CloudNativePG operator's namespace, with its default certificate settings (it creates its own cert-manager Issuer and
 Certificates):
 

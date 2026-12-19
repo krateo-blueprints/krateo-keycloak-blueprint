@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Kind end-to-end of the Keycloak database object-store backups and point-in-time recovery (CNPG barman-cloud plugin).
-# Stack: cert-manager, CloudNativePG (chart 0.29.1 = 1.30.1), plugin-barman-cloud (OCI Helm chart 0.9.0 = v0.16.0), an in-cluster RustFS (S3
+# Stack: cert-manager, CloudNativePG (OCI chart, 0.29.1 = 1.30.1 and 0.30.0 = 1.31.0 in the CI matrix), plugin-barman-cloud (OCI Helm chart 0.9.0 = v0.16.0), an in-cluster RustFS (S3
 # compatible), then THIS working tree's keycloak chart with db.cloudnativepg.backup.objectStore enabled.
 #
 #   install -> WAL archiving OK -> immediate base backup completed -> row A -> timestamp T -> row B -> WAL switch
@@ -17,7 +17,7 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${CLUSTER_NAME:-kc-backups-e2e}
-CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.29.1}          # CloudNativePG 1.30.1
+CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.29.1}          # CloudNativePG 1.30.1 (the workflow matrix also runs 0.30.0 = 1.31.0)
 PLUGIN_CHART_VERSION=${PLUGIN_CHART_VERSION:-0.9.0}       # plugin-barman-cloud Helm chart (appVersion v0.16.0)
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.4}
 ESO_CHART_VERSION=${ESO_CHART_VERSION:-3.0.0}               # External Secrets Operator v3.0.0 (serves external-secrets.io/v1 only)
@@ -45,7 +45,7 @@ cleanup() {
     if [ $rc != 0 ] || [ $FAILS != 0 ]; then
       kc get events -A --sort-by=.lastTimestamp 2>&1 | tail -200 > "$OUT/events.txt"
       kc -n cnpg-system logs deploy/plugin-barman-cloud --tail=200 > "$OUT/plugin.log" 2>&1
-      kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=200 > "$OUT/cnpg-operator.log" 2>&1
+      kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=300 > "$OUT/cnpg-operator.log" 2>&1
       kc -n "$NS" logs deploy/rustfs --tail=100 > "$OUT/rustfs.log" 2>&1
       kc -n external-secrets logs deploy/external-secrets --tail=150 > "$OUT/eso.log" 2>&1
       for p in $(kc -n "$NS" get pods -o name 2>/dev/null | grep "$DB"); do
@@ -77,9 +77,13 @@ done
 pass "cert-manager $CERT_MANAGER_VERSION Ready"
 
 step "CloudNativePG chart $CNPG_CHART_VERSION"
-hm repo add cnpg https://cloudnative-pg.github.io/charts > "$WK/repo.log" 2>&1 || { cat "$WK/repo.log"; exit 1; }
-hm install cnpg cnpg/cloudnative-pg --version "$CNPG_CHART_VERSION" -n cnpg-system --create-namespace --wait --timeout 8m > "$WK/cnpg.log" 2>&1 \
-  && pass "cloudnative-pg chart $CNPG_CHART_VERSION" || { tail -20 "$WK/cnpg.log"; die "cloudnative-pg chart"; }
+CNPG_APP=$(helm show chart "oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg" --version "$CNPG_CHART_VERSION" 2>/dev/null | awk '/^appVersion:/{print $2}' | tr -d '"')
+hm install cnpg oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg --version "$CNPG_CHART_VERSION" -n cnpg-system --create-namespace --wait --timeout 8m > "$WK/cnpg.log" 2>&1 \
+  && pass "cloudnative-pg chart $CNPG_CHART_VERSION (OCI)" || { tail -20 "$WK/cnpg.log"; die "cloudnative-pg chart"; }
+CNPG_IMG=$(kc -n cnpg-system get deploy cnpg-cloudnative-pg -o jsonpath='{.spec.template.spec.containers[0].image}')
+CNPG_RUN=$(kc -n cnpg-system get pods -l app.kubernetes.io/name=cloudnative-pg -o jsonpath='{.items[0].status.containerStatuses[0].image}')
+echo "EVIDENCE CloudNativePG operator image: $CNPG_IMG (running: $CNPG_RUN); chart appVersion $CNPG_APP"
+case "$CNPG_IMG" in *":$CNPG_APP"|*":$CNPG_APP@"*) pass "CloudNativePG operator runs $CNPG_APP";; *) fail "operator image $CNPG_IMG is not $CNPG_APP";; esac
 
 step "barman-cloud plugin Helm chart $PLUGIN_CHART_VERSION"
 # From upstream's OCI chart (oci://ghcr.io/cloudnative-pg/charts/plugin-barman-cloud), into the CNPG operator's namespace, with its default certificate settings (it creates its own
