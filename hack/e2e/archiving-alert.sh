@@ -63,7 +63,8 @@ arm_archiving_alert() {
   kc wait --for=condition=Established crd/alerts.observability.krateo.io --timeout=60s >/dev/null 2>&1 || true
 
   # free memory: the previous arm's clusters, then a fresh namespace of its own
-  kc -n "${XN:-kc-existing}" delete cluster.postgresql.cnpg.io --all --wait=true --timeout=300s >/dev/null 2>&1
+  local n
+  for n in "${XN:-kc-existing}" "${LN:-kc-lock}"; do kc -n "$n" delete cluster.postgresql.cnpg.io --all --wait=true --timeout=300s >/dev/null 2>&1; done
   kc create namespace $AN >/dev/null
   kc -n "$NS" get secret store-creds -o json | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.namespace,.metadata.ownerReferences,.metadata.managedFields)' | kc -n $AN apply -f - >/dev/null \
     && pass "[alert] credential Secret store-creds copied (values not printed)" || die "[alert] copy of store-creds"

@@ -178,10 +178,29 @@ hm install keycloak-operator "$WK/operator" -n "$NS" --set watchNamespaces="$NS"
   && pass "keycloak-operator chart" || { tail -20 "$WK/op.log"; die "keycloak-operator chart"; }
 kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "Keycloak operator Ready" || die "Keycloak operator not Ready"
 P=db.cloudnativepg.backup.objectStore
-hm install keycloak "$WK/keycloak" -n "$NS" --set keycloak.ingress.enabled=false \
-  --set $P.enabled=true --set $P.destinationPath=s3://backups/keycloak --set $P.endpointURL=http://rustfs.$NS.svc:9000 \
-  --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID \
-  --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
+# The arm's FULL values live in a file; every later upgrade passes it plus a delta file (never --reuse-values, which masks chart
+# defaults: hack/check-reuse-values.py).
+cat > "$WK/up-base.yaml" <<YAML
+keycloak:
+  ingress:
+    enabled: false
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        enabled: true
+        destinationPath: s3://backups/keycloak
+        endpointURL: http://rustfs.$NS.svc:9000
+        s3:
+          accessKeyId:
+            name: store-creds
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: store-creds
+            key: ACCESS_SECRET_KEY
+YAML
+UV=(-f "$WK/up-base.yaml")
+hm install keycloak "$WK/keycloak" -n "$NS" "${UV[@]}" \
   > "$WK/kc.log" 2>&1 && pass "keycloak chart installed (db.cloudnativepg.imageName is the chart default, empty)" || { tail -20 "$WK/kc.log"; die "keycloak chart"; }
 waitfor 120 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "CNPG cluster Ready on $CNPG_FROM" || { kc -n "$NS" get cluster,pods; die "CNPG cluster not Ready"; }
 waitfor 36 kc -n "$NS" wait --for=condition=Ready keycloak/keycloak --timeout=5s && pass "Keycloak CR Ready" || { kc -n "$NS" get pods,keycloak; die "Keycloak CR not Ready"; }
@@ -220,7 +239,9 @@ kc_serves "before" && pass "Keycloak serves before the upgrade (discovery 200, a
 if [ "$ARM" = pinned ]; then
   step "pinned arm: db.cloudnativepg.imageName = the 1.30.1 operator's image ($BEFORE_IMG, from the Cluster's status.image)"
   PIN_T=$(date +%s)
-  hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.imageName="$BEFORE_IMG" > "$WK/kc-pin.log" 2>&1 \
+  printf 'db:\n  cloudnativepg:\n    imageName: "%s"\n' "$BEFORE_IMG" > "$WK/up-pin.yaml"
+  UV+=(-f "$WK/up-pin.yaml")
+  hm upgrade keycloak "$WK/keycloak" -n "$NS" "${UV[@]}" > "$WK/kc-pin.log" 2>&1 \
     && pass "keycloak chart upgraded with imageName=$BEFORE_IMG" || { tail -20 "$WK/kc-pin.log"; die "pin upgrade"; }
   sleep 45
   waitfor 60 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "Cluster Ready after pinning" || fail "Cluster not Ready after pinning"
@@ -295,7 +316,8 @@ step "recovery on the upgraded operator ($CNPG_TO): CONTROL without an image, th
 sqlc() { kc -n "$NS" exec "$1-1" -c postgres -- psql -U postgres -d keycloak -v ON_ERROR_STOP=1 -At -c "$2"; }
 RC=db.cloudnativepg.recovery
 # the chart refuses a recovery without recovery.imageName
-hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --dry-run --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored > "$WK/noimg.log" 2>&1
+printf 'db:\n  cloudnativepg:\n    recovery:\n      enabled: true\n      clusterName: keycloak-db-restored\n' > "$WK/up-noimg.yaml"
+hm upgrade keycloak "$WK/keycloak" -n "$NS" "${UV[@]}" -f "$WK/up-noimg.yaml" --dry-run > "$WK/noimg.log" 2>&1
 if grep -q 'recovery.imageName is required' "$WK/noimg.log"; then pass "the chart refuses a recovery without recovery.imageName"; else fail "the chart did not refuse a recovery without recovery.imageName"; tail -5 "$WK/noimg.log"; fi
 
 # (a) CONTROL: a raw CNPG manifest, NOT the chart, with NO imageName, created on the 1.31 operator
@@ -348,7 +370,15 @@ echo "EVIDENCE [$ARM] CONTROL outcome: phase '$CTL_PH', image '$CTL_IMG'"
 kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db-ctl --wait=true --timeout=300s >/dev/null 2>&1 && pass "CONTROL cluster deleted explicitly" || fail "control cluster not deleted"
 
 # (b) the chart's recovery with recovery.imageName = the source's (18) image
-hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored --set $RC.imageName="$BEFORE_IMG" > "$WK/rec.log" 2>&1 \
+cat > "$WK/up-rec.yaml" <<YAML
+db:
+  cloudnativepg:
+    recovery:
+      enabled: true
+      clusterName: keycloak-db-restored
+      imageName: "$BEFORE_IMG"
+YAML
+hm upgrade keycloak "$WK/keycloak" -n "$NS" "${UV[@]}" -f "$WK/up-rec.yaml" > "$WK/rec.log" 2>&1 \
   && pass "chart recovery with recovery.imageName=$BEFORE_IMG applied" || { tail -20 "$WK/rec.log"; fail "chart recovery upgrade"; }
 waitfor 120 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "the chart's recovery Cluster is Ready on $CNPG_TO" || { kc -n "$NS" get cluster,pods; fail "chart recovery Cluster not Ready"; }
 RR=$(sqlc keycloak-db-restored "select coalesce(string_agg(id, ',' order by id),'') from upgrade_marker" 2>/dev/null)
