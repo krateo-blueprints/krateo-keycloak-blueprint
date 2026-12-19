@@ -49,7 +49,7 @@ jobs:
           {
             echo '### Keycloak upgrade end-to-end (released 0.7.0 -> working tree)'
             echo '```'
-            grep -hE '^PASS |^FAIL |^CHECK |^EVIDENCE |^NOTE |^SUMMARY ' "${RUNNER_TEMP}/e2e-upgrade.log" 2>/dev/null || echo "no log"
+            grep -hE '^PASS |^FAIL |^CHECK |^EVIDENCE |^NOTE |^SUMMARY |^ROLLBACK-RECIPE ' "${RUNNER_TEMP}/e2e-upgrade.log" 2>/dev/null || echo "no log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

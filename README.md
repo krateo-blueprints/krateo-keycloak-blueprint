@@ -265,7 +265,7 @@ then the `keycloak` chart, each with explicit values and never `--reuse-values`.
 CI proves the path: the `e2e-upgrade` job installs the released charts (0.7.0, operator 26.6.3), seeds a realm with session settings,
 password policy and brute-force protection, a confidential client, a group, a user and a live session, upgrades both charts from the
 working tree, and reads everything back (the realm fields identical, the user and group with the same ids, sign-in, the password policy
-still enforced, archiving and a new base backup). It then restores the pre-upgrade point side by side and shows the restored database
+still enforced, archiving and a new base backup). It then restores the pre-upgrade point (both charts back to the released ones, with the recovery values) and shows the restored database
 carries the old `migration_model`, and serves it with the old image. Whether a refresh token from before the upgrade still works is
 reported by the job, not asserted.
 

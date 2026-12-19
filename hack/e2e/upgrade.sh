@@ -8,9 +8,10 @@
 #   -> RECORD (realm fields, user id, group, server version, migration_model) -> restore point T -> UPGRADE
 #   -> Keycloak Ready on the new server, realm fields identical, user/group intact, sign-in, password policy enforced,
 #      brute force on, the OLD refresh token (reported, not asserted), archiving, a NEW base backup
-#   -> ROLLBACK proof: db.cloudnativepg.recovery with target.time=T next to the upgraded Cluster; its migration_model is the
-#      OLD one (Keycloak DB migrations are one-way, so rollback is restore + serve + the old image); then, the bonus,
-#      serve: recovery with the OLD image, signed in with the user's original password.
+#   -> ROLLBACK (Keycloak DB migrations are one-way, so rollback is restore + serve + the old image): BOTH charts back to the
+#      released ones, with db.cloudnativepg.recovery (target.time=T) and serve: recovery; the recovery Cluster's migration_model is
+#      the OLD one, the old Keycloak serves from it, realm fields equal the pre-upgrade record, the original password signs in,
+#      the upgraded main Cluster is kept and untouched. Prints the exact values as a ROLLBACK-RECIPE block.
 #
 # Seeding is TEST-ONLY out-of-band setup through the Keycloak admin REST API. Why not the config KOG: it needs oasgen-provider, the
 # Krateo CRDs and the KOG chart on top of a runner that already runs CNPG, the plugin, RustFS and Keycloak, and what is under
@@ -297,34 +298,64 @@ waitfor 120 backup_named post-upgrade && check 0 "a NEW base backup completed af
 pf_stop
 
 # ---------------------------------------------------------------------------------------------------------------------------
-step "ROLLBACK proof: restore the PRE-upgrade point side by side (db.cloudnativepg.recovery, target.time=T_PRE)"
-RC=db.cloudnativepg.recovery
-hm upgrade keycloak "$WK/keycloak" -n "$NS" -f "$WK/values.yaml" --set keycloak.image="$TARGET_IMAGE" \
-  --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored --set $RC.target.time="$T_PRE" > "$WK/kc3.log" 2>&1 \
-  && pass "helm upgrade with recovery.enabled and target.time=T_PRE" || { tail -20 "$WK/kc3.log"; die "helm upgrade (recovery)"; }
-waitfor 240 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "the restored Cluster is Ready" || { kc -n "$NS" get cluster,pods; die "restored Cluster not Ready"; }
-MIG_REST=$(migration keycloak-db-restored); echo "EVIDENCE migration_model of the restored DB: $MIG_REST (pre-upgrade: $MIG_PRE, upgraded main: $MIG_POST)"
-[ "$MIG_REST" = "$MIG_PRE" ] && check 0 "the restored DB's migration_model is the PRE-upgrade one ($MIG_PRE)" || check 1 "restored migration_model is '$MIG_REST', want '$MIG_PRE'"
-[ "$(sql keycloak-db-restored "select id from user_entity where username='upg-user'")" = "$UID_" ] && check 0 "the restored DB has the user, same id" || check 1 "the restored DB lacks the user"
-[ "$(migration $DB)" = "$MIG_POST" ] && pass "the upgraded main Cluster is untouched ($MIG_POST)" || fail "the main Cluster's migration_model changed"
-
-step "bonus: serve the restored Cluster with the OLD image ($PREV_IMAGE)"
-if [ "$PREV_IMAGE" = "$TARGET_IMAGE" ]; then
-  echo "NOTE the server image did not change in this run; serving the restored Cluster with the same image proves the pointing only"
-fi
-hm upgrade keycloak "$WK/keycloak" -n "$NS" -f "$WK/values.yaml" --set keycloak.image="$PREV_IMAGE" \
-  --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored --set $RC.target.time="$T_PRE" --set db.cloudnativepg.serve=recovery > "$WK/kc4.log" 2>&1 \
-  && pass "helm upgrade: serve=recovery with the old image" || { tail -20 "$WK/kc4.log"; die "helm upgrade (serve recovery, old image)"; }
+step "ROLLBACK (mandatory): both charts back to the RELEASED $PREV_CHART_VERSION from the registry, with recovery.* (target T_PRE) and serve: recovery"
+# Exactly the path an operator takes: the same explicit values plus the recovery block, no keycloak.image (the released chart's own
+# image is the old server), the recovery Cluster is a SECOND Cluster next to the upgraded main one, which is kept.
+cat > "$WK/rollback-values.yaml" <<YAML
+db:
+  cloudnativepg:
+    recovery:
+      enabled: true
+      clusterName: keycloak-db-restored
+      target:
+        time: "$T_PRE"
+    serve: recovery
+YAML
+echo "ROLLBACK-RECIPE begin"
+echo "ROLLBACK-RECIPE # 1. operator first, the same values as the upgrade:"
+echo "ROLLBACK-RECIPE helm upgrade keycloak-operator $REG/keycloak-operator --version $PREV_CHART_VERSION -n $NS -f op-values.yaml   # op-values.yaml: watchNamespaces: $NS, startupProbe.failureThreshold: 60"
+echo "ROLLBACK-RECIPE # 2. the keycloak chart: the values you already use (values.yaml) plus rollback-values.yaml, no --reuse-values, no keycloak.image override:"
+echo "ROLLBACK-RECIPE helm upgrade keycloak $REG/keycloak --version $PREV_CHART_VERSION -n $NS -f values.yaml -f rollback-values.yaml"
+echo "ROLLBACK-RECIPE # rollback-values.yaml (the whole difference):"
+sed 's/^/ROLLBACK-RECIPE   /' "$WK/rollback-values.yaml"
+echo "ROLLBACK-RECIPE # T_PRE is a time AFTER a completed base backup and BEFORE the upgrade; the source defaults to the chart's own ObjectStore and serverName ($DB)."
+echo "ROLLBACK-RECIPE end"
+hm upgrade keycloak-operator "$REG/keycloak-operator" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/op-values.yaml" > "$WK/op3.log" 2>&1 \
+  && pass "helm upgrade keycloak-operator back to the released $PREV_CHART_VERSION" || { tail -20 "$WK/op3.log"; die "operator downgrade"; }
+kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "downgraded operator rollout complete" || die "operator downgrade rollout"
+OPIMG=$(kc -n "$NS" get deploy keycloak-operator -o jsonpath='{.spec.template.spec.containers[0].image}'); echo "EVIDENCE operator after the downgrade: $OPIMG"
+case "$OPIMG" in *":$PREV_OP") pass "operator runs $PREV_OP again";; *) fail "operator image $OPIMG, want $PREV_OP";; esac
+# CRDs are cluster-scoped and the 0.7.0 chart ships two; report exactly what is left (a finding for the recipe, not an assertion)
+for crd in keycloaks keycloakrealmimports keycloakoidcclients keycloaksamlclients; do
+  if kc get crd $crd.k8s.keycloak.org >/dev/null 2>&1; then
+    echo "EVIDENCE CRD $crd.k8s.keycloak.org after the downgrade: present, served versions $(kc get crd $crd.k8s.keycloak.org -o jsonpath='{.spec.versions[*].name}'), schemaFields new-in-$TARGET_OP: schedulingGroup=$(kc get crd $crd.k8s.keycloak.org -o json | jq '[..|objects|select(has("schedulingGroup"))]|length>0')"
+  else echo "EVIDENCE CRD $crd.k8s.keycloak.org after the downgrade: ABSENT"; fi
+done
+sleep 20
+R=$(kc -n "$NS" get pod -l app.kubernetes.io/name=keycloak-operator -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')
+[ "$R" = 0 ] && check 0 "the 26.6.3 operator runs next to the CRDs the downgrade left (no restart)" || check 1 "the old operator restarted $R times against the CRDs left by the downgrade"
+hm upgrade keycloak "$REG/keycloak" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/values.yaml" -f "$WK/rollback-values.yaml" > "$WK/kc3.log" 2>&1 \
+  && pass "helm upgrade keycloak back to the released $PREV_CHART_VERSION with recovery.* and serve: recovery" || { tail -20 "$WK/kc3.log"; die "keycloak chart rollback upgrade"; }
+waitfor 240 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && check 0 "the recovery Cluster is Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
+MIG_REST=$(migration keycloak-db-restored); echo "EVIDENCE migration_model of the recovery DB: $MIG_REST (pre-upgrade: $MIG_PRE, upgraded main: $MIG_POST)"
+[ "$MIG_REST" = "$MIG_PRE" ] && check 0 "the recovery DB's migration_model is the pre-upgrade one ($MIG_PRE)" || check 1 "recovery migration_model is '$MIG_REST', want '$MIG_PRE'"
+kc_db() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.spec.db.host,.spec.db.usernameSecret.name,.spec.db.passwordSecret.name]|join(" ")'; }
+[ "$(kc_db)" = "keycloak-db-restored-rw keycloak-db-restored-app keycloak-db-restored-app" ] && check 0 "the Keycloak CR serves FROM the recovery Cluster (db host and Secret)" || check 1 "Keycloak CR db is [$(kc_db)]"
 if waitfor 240 rolled "${PREV_IMAGE##*@}"; then
-  pass "the old image serves the restored Cluster, Keycloak CR Ready"
-  pf_start || die "port-forward (old image)"
-  V2=$(server_version); echo "EVIDENCE server version on the restored DB: $V2"
-  [ "$V2" = "$PREV_VER" ] && check 0 "rolled back: server $PREV_VER on the pre-upgrade database" || check 1 "server reports $V2, want $PREV_VER"
-  c=$(user_login "" "$WK/user-pw"); [ "$c" = 200 ] && check 0 "the user signs in with the ORIGINAL password on the restored database" || check 1 "sign-in on the restored database -> $c"
+  check 0 "Keycloak $PREV_VER (the released image) is Ready on the recovery Cluster"
+  pf_start || die "port-forward (rolled back)"
+  V2=$(server_version); echo "EVIDENCE server version after the rollback: $V2"
+  [ "$V2" = "$PREV_VER" ] && check 0 "the server reports $PREV_VER" || check 1 "server reports $V2, want $PREV_VER"
+  realm_fields > "$WK/realm-rb.json"; echo "EVIDENCE realm fields after the rollback: $(jq -c . "$WK/realm-rb.json")"
+  cmp -s "$WK/realm-pre.json" "$WK/realm-rb.json" && check 0 "realm upg fields equal the PRE-upgrade record" || { check 1 "realm upg fields differ from the pre-upgrade record"; diff "$WK/realm-pre.json" "$WK/realm-rb.json"; }
+  c=$(user_login "" "$WK/user-pw"); [ "$c" = 200 ] && check 0 "the user signs in with the PRE-upgrade password" || check 1 "sign-in after the rollback -> $c"
   pf_stop
 else
-  fail "the old image did not come Ready on the restored Cluster"; kc -n "$NS" get keycloak,sts,pods; kc -n "$NS" logs keycloak-0 --tail=60 | cut -c1-300
+  check 1 "Keycloak $PREV_VER did not come Ready on the recovery Cluster"; kc -n "$NS" get keycloak,sts,pods; kc -n "$NS" logs keycloak-0 --tail=60 | cut -c1-300
 fi
+kc -n "$NS" get cluster.postgresql.cnpg.io $DB >/dev/null 2>&1 && check 0 "the upgraded main Cluster still exists (kept)" || check 1 "the upgraded main Cluster is gone"
+[ "$(migration $DB)" = "$MIG_POST" ] && check 0 "the upgraded main Cluster is untouched (migration_model $MIG_POST)" || check 1 "the main Cluster's migration_model changed"
+[ "$(sql $DB "select count(*) from user_entity where username='upg-user'")" = 1 ] && check 0 "the main Cluster still has the user" || check 1 "the main Cluster lost the user"
 
 echo; echo "SUMMARY FAILS=$FAILS"
 exit $FAILS
