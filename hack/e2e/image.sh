@@ -202,8 +202,13 @@ PY
   else fail "[$ns] admin token -> $code"; fi
   rm -f "$WK/cred-$ns" "$WK/token-$ns.json" "$WK/hdr-$ns"
   kill "$PF_PID" 2>/dev/null; PF_PID=
-  # Tear the arm down so the next one starts from nothing (CNPG removes its pods and PVC with the Cluster).
+  # Tear the arm down so the next one starts from nothing. The chart keeps the CNPG Cluster (helm.sh/resource-policy: keep),
+  # so the uninstall must leave it and its PVC (a keep proof here too), and removing it is the explicit kubectl delete an
+  # operator does; CNPG then removes its pods, PVC and Secrets.
   hm uninstall keycloak -n "$NS" --wait --timeout 5m >/dev/null 2>&1
+  kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db >/dev/null 2>&1 && pass "[$ns] CNPG Cluster kept by helm uninstall" || fail "[$ns] CNPG Cluster was deleted by helm uninstall"
+  kc -n "$NS" get pvc keycloak-db-1 >/dev/null 2>&1 && pass "[$ns] CNPG PVC kept by helm uninstall" || fail "[$ns] CNPG PVC was deleted by helm uninstall"
+  kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db --wait=true --timeout=300s >/dev/null 2>&1
   waitfor 60 sh -c "! kubectl --kubeconfig $KCFG -n $NS get keycloak,statefulset,cluster.postgresql.cnpg.io,pvc,pod -o name | grep -v keycloak-operator | grep -q ." \
     && pass "[$ns] arm torn down" || { fail "[$ns] arm not torn down"; kc -n "$NS" get keycloak,statefulset,cluster.postgresql.cnpg.io,pvc,pod; }
 }
