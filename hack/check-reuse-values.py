@@ -15,7 +15,7 @@ SELF-TEST: a template reading a key absent from the old values must fail the ren
 
 ALSO. The e2e scripts (hack/e2e/*.sh) must not use `helm upgrade --reuse-values` themselves: it masks chart defaults
 and image tags in exactly the runs that are meant to show what the chart does. Each arm keeps its full values in a
-file and passes it with `-f` plus a delta. Comment lines are ignored. SELF-TEST: a planted line must be caught.
+file and passes it with `-f` plus a delta. Comment and echo lines are ignored. SELF-TEST: a planted line must be caught.
 """
 import re, shutil, subprocess, sys, tempfile
 from pathlib import Path
@@ -65,13 +65,14 @@ errors = []
 
 
 def reuse_values_lines(text):
-    """(line number, line) of every non-comment line using --reuse-values."""
+    """(line number, line) of every line that runs with --reuse-values. Comments and `echo` lines (text printed for the
+    reader, e.g. a recipe saying "no --reuse-values") are not uses."""
     return [(n, l.strip()) for n, l in enumerate(text.splitlines(), 1)
-            if re.search(r"--reuse-values\b", l) and not l.lstrip().startswith("#")]
+            if re.search(r"--reuse-values\b", l) and not l.lstrip().startswith(("#", "echo "))]
 
 
-planted = "# fine\nhm upgrade x y --reuse-values --set a=b\n"
-if [n for n, _ in reuse_values_lines(planted)] != [2]:
+planted = "# fine --reuse-values\necho \"no --reuse-values\"\nhm upgrade x y --reuse-values --set a=b\n"
+if [n for n, _ in reuse_values_lines(planted)] != [3]:
     sys.exit("::error::self-test: a planted --reuse-values line in an e2e script was not caught; the gate is broken")
 scripts = sorted(Path("hack/e2e").glob("*.sh"))
 if not scripts:
