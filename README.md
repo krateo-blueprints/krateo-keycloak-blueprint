@@ -94,8 +94,7 @@ CloudNativePG operator's namespace, with its default certificate settings (it cr
 Certificates):
 
 ```bash
-helm repo add cnpg-charts https://cloudnative-pg.github.io/charts
-helm install plugin-barman-cloud cnpg-charts/plugin-barman-cloud --version 0.9.0 -n cnpg-system --wait
+helm install plugin-barman-cloud oci://ghcr.io/cloudnative-pg/charts/plugin-barman-cloud --version 0.9.0 -n cnpg-system --wait
 ```
 
 Enabled, the chart refuses to render when `barmancloud.cnpg.io/v1/ObjectStore` is not served, naming the plugin; for an

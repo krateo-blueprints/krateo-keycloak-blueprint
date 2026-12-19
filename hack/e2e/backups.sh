@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Kind end-to-end of the Keycloak database object-store backups and point-in-time recovery (CNPG barman-cloud plugin).
-# Stack: cert-manager, CloudNativePG (chart 0.29.1 = 1.30.1), plugin-barman-cloud (Helm chart 0.9.0 = v0.16.0), an in-cluster RustFS (S3
+# Stack: cert-manager, CloudNativePG (chart 0.29.1 = 1.30.1), plugin-barman-cloud (OCI Helm chart 0.9.0 = v0.16.0), an in-cluster RustFS (S3
 # compatible), then THIS working tree's keycloak chart with db.cloudnativepg.backup.objectStore enabled.
 #
 #   install -> WAL archiving OK -> immediate base backup completed -> row A -> timestamp T -> row B -> WAL switch
@@ -82,10 +82,9 @@ hm install cnpg cnpg/cloudnative-pg --version "$CNPG_CHART_VERSION" -n cnpg-syst
   && pass "cloudnative-pg chart $CNPG_CHART_VERSION" || { tail -20 "$WK/cnpg.log"; die "cloudnative-pg chart"; }
 
 step "barman-cloud plugin Helm chart $PLUGIN_CHART_VERSION"
-# From upstream's chart, into the CNPG operator's namespace, with its default certificate settings (it creates its own
+# From upstream's OCI chart (oci://ghcr.io/cloudnative-pg/charts/plugin-barman-cloud), into the CNPG operator's namespace, with its default certificate settings (it creates its own
 # cert-manager Issuer and server/client Certificates).
-hm repo add cnpg-charts https://cloudnative-pg.github.io/charts > "$WK/repo-plugin.log" 2>&1 || { cat "$WK/repo-plugin.log"; exit 1; }
-hm install plugin-barman-cloud cnpg-charts/plugin-barman-cloud --version "$PLUGIN_CHART_VERSION" -n cnpg-system --wait --timeout 8m > "$WK/plugin.log" 2>&1 \
+hm install plugin-barman-cloud oci://ghcr.io/cloudnative-pg/charts/plugin-barman-cloud --version "$PLUGIN_CHART_VERSION" -n cnpg-system --wait --timeout 8m > "$WK/plugin.log" 2>&1 \
   && pass "plugin-barman-cloud chart $PLUGIN_CHART_VERSION installed" || { tail -20 "$WK/plugin.log"; die "plugin chart"; }
 kc -n cnpg-system wait --for=condition=Available deploy/plugin-barman-cloud --timeout=300s >/dev/null && pass "plugin Deployment Available" || die "plugin Deployment not Available"
 kc -n cnpg-system wait --for=condition=Ready certificate/barman-cloud-server certificate/barman-cloud-client --timeout=120s >/dev/null 2>&1 && pass "plugin's own cert-manager Certificates Ready" || fail "plugin Certificates not Ready"
