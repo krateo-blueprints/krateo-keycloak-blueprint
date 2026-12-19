@@ -152,8 +152,9 @@ kc -n "$NS" rollout status deploy/rustfs --timeout=300s >/dev/null && pass "Rust
 
 step "keycloak chart with objectStore enabled"
 # Only the Keycloak operator's CRDs (the chart renders a Keycloak CR); no server is started.
-helm template op "$ROOT/helm/keycloak-operator" --set watchNamespaces=$NS --show-only templates/crds.yaml 2>/dev/null \
-  | kc apply --server-side -f - >/dev/null 2>&1 || die "keycloak CRDs"
+rm -rf "$WK/operator"; cp -r "$ROOT/helm/keycloak-operator" "$WK/operator"; sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" "$WK/operator/Chart.yaml"; rm -f "$WK/operator/Chart.yaml.bak"
+helm template op "$WK/operator" --set watchNamespaces=$NS --show-only templates/crds.yaml > "$WK/crds.yaml" 2> "$WK/crds.err" \
+  && kc apply --server-side -f "$WK/crds.yaml" > "$WK/crds.log" 2>&1 || { cat "$WK/crds.err"; tail -5 "$WK/crds.log"; die "keycloak CRDs"; }
 rm -rf "$WK/keycloak"; cp -r "$ROOT/helm/keycloak" "$WK/keycloak"; sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" "$WK/keycloak/Chart.yaml"; rm -f "$WK/keycloak/Chart.yaml.bak"
 P=db.cloudnativepg.backup.objectStore
 hm install keycloak "$WK/keycloak" -n "$NS" --set keycloak.ingress.enabled=false \
