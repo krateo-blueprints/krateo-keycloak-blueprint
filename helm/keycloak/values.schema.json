@@ -88,8 +88,257 @@
                   "properties": {
                     "className": { "type": "string", "description": "VolumeSnapshotClass for CNPG volume-snapshot backups of the database (e.g. a pd.csi.storage.gke.io class on GKE). Empty = no backup configuration. The class itself is cluster infrastructure, not rendered by this chart." }
                   }
+                },
+                "objectStore": {
+                  "type": "object",
+                  "description": "Object-store backups with PITR through the CNPG barman-cloud plugin (plugin-barman-cloud v0.16.0, CloudNativePG >= 1.30, cert-manager). Credentials are Secret references only; there is deliberately no field for a literal secret.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "destinationPath": {
+                      "type": "string",
+                      "pattern": "^((s3|gs)://[^\\s]+)?$",
+                      "description": "s3://bucket/path or gs://bucket/path. Required when enabled."
+                    },
+                    "endpointURL": {
+                      "type": "string",
+                      "pattern": "^(https?://[^\\s]+)?$",
+                      "description": "Endpoint of an S3-compatible store that is not AWS."
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]*$",
+                      "description": "Folder of this cluster's data in the store; empty = the cluster name."
+                    },
+                    "retentionPolicy": {
+                      "type": "string",
+                      "pattern": "^([0-9]+[dwm])?$",
+                      "description": "Barman recovery window: days (d), weeks (w) or months (m), e.g. 30d. Empty = keep everything."
+                    },
+                    "s3AddressingStyle": {"type": "string", "enum": ["", "auto", "virtual", "path"], "description": "Passed to the plugin's s3AddressingStyle (path for stores that need path-style). Empty = the plugin default."},
+                    "s3": {
+                      "type": "object",
+                      "properties": {
+                        "accessKeyId": {
+                          "type": "object",
+                          "description": "Secret reference for the access key id",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "key within the Secret"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "secretAccessKey": {
+                          "type": "object",
+                          "description": "Secret reference for the secret access key",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "key within the Secret"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "region": {
+                          "type": "object",
+                          "description": "Optional Secret reference for the region",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "key within the Secret"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "google": {
+                      "type": "object",
+                      "properties": {
+                        "applicationCredentials": {
+                          "type": "object",
+                          "description": "Secret reference for the service-account JSON key",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Secret name"
+                            },
+                            "key": {
+                              "type": "string",
+                              "description": "key within the Secret"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "gkeEnvironment": {
+                          "type": "boolean",
+                          "description": "Use the GKE workload identity instead of a key. Mutually exclusive with applicationCredentials."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "sidecar": {
+                  "type": "object",
+                  "properties": {
+                    "checksumsWhenRequired": {
+                      "type": "boolean",
+                      "description": "Set AWS_REQUEST_CHECKSUM_CALCULATION and AWS_RESPONSE_CHECKSUM_VALIDATION to when_required on the plugin sidecar (ObjectStore instanceSidecarConfiguration.env), for S3-compatible stores that reject boto3's default checksums (e.g. Google Cloud Storage's interoperability endpoint)."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "wal": {
+                      "type": "object",
+                      "properties": {
+                        "compression": {
+                          "type": "string",
+                          "enum": [
+                            "",
+                            "bzip2",
+                            "gzip",
+                            "lz4",
+                            "snappy",
+                            "xz",
+                            "zstd"
+                          ]
+                        },
+                        "maxParallel": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "0 = the plugin default."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "compression": {
+                          "type": "string",
+                          "enum": [
+                            "",
+                            "bzip2",
+                            "gzip",
+                            "lz4",
+                            "snappy",
+                            "zstd"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "scheduledBackup": {
+                      "type": "object",
+                      "properties": {
+                        "schedule": {
+                          "type": "string",
+                          "pattern": "^\\S+( \\S+){5}$",
+                          "description": "CNPG six-field cron (seconds first)."
+                        },
+                        "immediate": {
+                          "type": "boolean"
+                        },
+                        "backupOwnerReference": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "self",
+                            "cluster"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
                 }
               }
+            },
+            "recovery": {
+              "type": "object",
+              "description": "Restore side by side: a second Cluster bootstrapped from the object store (barman-cloud plugin), next to the untouched main Cluster.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "clusterName": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                  "description": "Name of the recovery Cluster. Required when enabled; must differ from clusterName."
+                },
+                "source": {
+                  "type": "object",
+                  "properties": {
+                    "objectStore": {
+                      "type": "string",
+                      "description": "ObjectStore name in this namespace; empty = this chart's own."
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]*$",
+                      "description": "The source's folder in the store; empty = the main clusterName."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "target": {
+                  "type": "object",
+                  "description": "At most one; none = latest.",
+                  "properties": {
+                    "time": {
+                      "type": "string",
+                      "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+(Z|[+-][0-9]{2}:?[0-9]{2})?)?$"
+                    },
+                    "lsn": {
+                      "type": "string",
+                      "pattern": "^([0-9A-Fa-f]+/[0-9A-Fa-f]+)?$"
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]*$"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "archive": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]*$"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "serve": {
+              "type": "string",
+              "enum": [
+                "main",
+                "recovery"
+              ],
+              "description": "Which Cluster Keycloak connects to. recovery is refused unless recovery.enabled."
             }
           }
         },

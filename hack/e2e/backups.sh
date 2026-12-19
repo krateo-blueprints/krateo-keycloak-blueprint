@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# Kind end-to-end of the Keycloak database object-store backups and point-in-time recovery (CNPG barman-cloud plugin).
+# Stack: cert-manager, CloudNativePG (chart 0.29.1 = 1.30.1), plugin-barman-cloud v0.16.0, an in-cluster RustFS (S3
+# compatible), then THIS working tree's keycloak chart with db.cloudnativepg.backup.objectStore enabled.
+#
+#   install -> WAL archiving OK -> immediate base backup completed -> row A -> timestamp T -> row B -> WAL switch
+#   archived -> recovery Cluster with targetTime T: A present, B ABSENT (the PITR proof)
+#   controls: a recovery with no target has A and B; the original cluster still has A and B.
+#   then THROUGH VALUES: recovery.* (target T) -> [A] on a second Cluster, main [A,B]; serve recovery / main repoints the Keycloak CR;
+#   promotion of the restored Cluster; helm uninstall keeps both Clusters and their PVCs.
+# The Keycloak server itself is not started (only the operator's CRDs are applied): the proof is about the database.
+#
+#   hack/e2e/backups.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
+# Env: OUT (artifact dir, ./out). The test credentials are generated, go straight into a Secret and are never printed.
+# Exit status: the number of FAILed lines (non-zero on any setup error).
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+NAME=${CLUSTER_NAME:-kc-backups-e2e}
+CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.29.1}          # CloudNativePG 1.30.1
+PLUGIN_VERSION=${PLUGIN_VERSION:-v0.16.0}                 # plugin-barman-cloud
+CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.4}
+RUSTFS_IMAGE=${RUSTFS_IMAGE:-rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620}
+OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
+WK=$(mktemp -d); KCFG=$(mktemp)
+export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
+kc() { kubectl --kubeconfig "$KCFG" "$@"; }
+hm() { helm --kubeconfig "$KCFG" "$@"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+step() { echo; echo "== $(date -u +%H:%M:%SZ) $* =="; }
+FAILS=0
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; FAILS=$((FAILS+1)); }
+NS=keycloak-system
+DB=keycloak-db
+STORE=$DB-objectstore
+
+cleanup() {
+  rc=$?
+  echo "== cleanup rc=$rc $(now)"
+  if [ -s "$KCFG" ]; then
+    kc get pods -A -o wide > "$OUT/pods.txt" 2>&1
+    kc -n "$NS" get cluster,backup,scheduledbackup,objectstore -o yaml > "$OUT/cnpg-objects.yaml" 2>&1
+    if [ $rc != 0 ] || [ $FAILS != 0 ]; then
+      kc get events -A --sort-by=.lastTimestamp 2>&1 | tail -200 > "$OUT/events.txt"
+      kc -n cnpg-system logs deploy/barman-cloud --tail=200 > "$OUT/plugin.log" 2>&1
+      kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=200 > "$OUT/cnpg-operator.log" 2>&1
+      kc -n "$NS" logs deploy/rustfs --tail=100 > "$OUT/rustfs.log" 2>&1
+      for p in $(kc -n "$NS" get pods -o name 2>/dev/null | grep "$DB"); do
+        kc -n "$NS" logs "$p" --all-containers --tail=150 > "$OUT/$(basename "$p").log" 2>&1
+      done
+    fi
+    kind delete cluster --name "$NAME" --kubeconfig "$KCFG" 2>&1 | tail -2
+  fi
+  rm -rf "$KCFG" "$WK"
+}
+trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+
+waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
+# psql as the postgres superuser on the primary pod of cluster $1, database keycloak
+sql() { local c=$1; shift; kc -n "$NS" exec "$c-1" -c postgres -- psql -U postgres -d keycloak -v ON_ERROR_STOP=1 -At -c "$1"; }
+die() { fail "$*"; exit 1; }
+
+step "kind cluster"
+echo "start $(now); kind $(kind version); helm $(helm version --short)"
+kind get clusters 2>&1 | grep -qx "$NAME" && { echo "cluster $NAME exists, refusing"; exit 3; }
+kind create cluster --name "$NAME" --kubeconfig "$KCFG" --wait 180s || exit 1
+[ "$(kc config current-context)" = "kind-$NAME" ] || { echo "wrong context"; exit 2; }
+
+step "cert-manager $CERT_MANAGER_VERSION"
+kc apply -f "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_VERSION/cert-manager.yaml" > "$WK/cm.log" 2>&1 || { tail "$WK/cm.log"; die "cert-manager apply"; }
+for d in cert-manager cert-manager-cainjector cert-manager-webhook; do
+  kc -n cert-manager rollout status deploy/$d --timeout=300s >/dev/null || die "cert-manager $d not Ready"
+done
+pass "cert-manager $CERT_MANAGER_VERSION Ready"
+
+step "CloudNativePG chart $CNPG_CHART_VERSION"
+hm repo add cnpg https://cloudnative-pg.github.io/charts > "$WK/repo.log" 2>&1 || { cat "$WK/repo.log"; exit 1; }
+hm install cnpg cnpg/cloudnative-pg --version "$CNPG_CHART_VERSION" -n cnpg-system --create-namespace --wait --timeout 8m > "$WK/cnpg.log" 2>&1 \
+  && pass "cloudnative-pg chart $CNPG_CHART_VERSION" || { tail -20 "$WK/cnpg.log"; die "cloudnative-pg chart"; }
+
+step "barman-cloud plugin $PLUGIN_VERSION"
+kc apply -f "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/$PLUGIN_VERSION/manifest.yaml" > "$WK/plugin.log" 2>&1 || { tail "$WK/plugin.log"; die "plugin apply"; }
+kc -n cnpg-system rollout status deploy/barman-cloud --timeout=300s >/dev/null || die "plugin not Ready"
+kc get crd objectstores.barmancloud.cnpg.io >/dev/null 2>&1 && pass "plugin $PLUGIN_VERSION Ready, ObjectStore CRD served" || die "ObjectStore CRD missing"
+
+step "S3-compatible store (RustFS) and test credentials"
+kc create namespace "$NS" >/dev/null
+# generated here, passed straight to the Secret, never echoed or written to a file
+AK=$(openssl rand -hex 8); SK=$(openssl rand -hex 16)
+kc -n "$NS" create secret generic store-creds --from-literal=ACCESS_KEY_ID="$AK" --from-literal=ACCESS_SECRET_KEY="$SK" >/dev/null
+unset AK SK
+cat > "$WK/rustfs.yaml" <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rustfs
+  namespace: $NS
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rustfs
+  template:
+    metadata:
+      labels:
+        app: rustfs
+    spec:
+      securityContext:
+        runAsUser: 0
+      containers:
+        - name: rustfs
+          image: $RUSTFS_IMAGE
+          ports:
+            - containerPort: 9000
+          env:
+            - name: RUSTFS_VOLUMES
+              value: /data
+            - name: RUSTFS_ADDRESS
+              value: ":9000"
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: store-creds
+                  key: ACCESS_KEY_ID
+            - name: RUSTFS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: store-creds
+                  key: ACCESS_SECRET_KEY
+          readinessProbe:
+            tcpSocket:
+              port: 9000
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rustfs
+  namespace: $NS
+spec:
+  selector:
+    app: rustfs
+  ports:
+    - port: 9000
+      targetPort: 9000
+YAML
+kc apply -f "$WK/rustfs.yaml" >/dev/null
+kc -n "$NS" rollout status deploy/rustfs --timeout=300s >/dev/null && pass "RustFS Ready ($RUSTFS_IMAGE)" || die "RustFS not Ready"
+
+step "keycloak chart with objectStore enabled"
+# Only the Keycloak operator's CRDs (the chart renders a Keycloak CR); no server is started.
+rm -rf "$WK/operator"; cp -r "$ROOT/helm/keycloak-operator" "$WK/operator"; sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" "$WK/operator/Chart.yaml"; rm -f "$WK/operator/Chart.yaml.bak"
+helm template op "$WK/operator" --set watchNamespaces=$NS --show-only templates/crds.yaml > "$WK/crds.yaml" 2> "$WK/crds.err" \
+  && kc apply --server-side -f "$WK/crds.yaml" > "$WK/crds.log" 2>&1 || { cat "$WK/crds.err"; tail -5 "$WK/crds.log"; die "keycloak CRDs"; }
+rm -rf "$WK/keycloak"; cp -r "$ROOT/helm/keycloak" "$WK/keycloak"; sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" "$WK/keycloak/Chart.yaml"; rm -f "$WK/keycloak/Chart.yaml.bak"
+P=db.cloudnativepg.backup.objectStore
+hm install keycloak "$WK/keycloak" -n "$NS" --set keycloak.ingress.enabled=false \
+  --set $P.enabled=true --set $P.destinationPath=s3://backups/keycloak \
+  --set $P.endpointURL=http://rustfs.$NS.svc:9000 --set $P.retentionPolicy=30d \
+  --set $P.s3.accessKeyId.name=store-creds --set $P.s3.accessKeyId.key=ACCESS_KEY_ID \
+  --set $P.sidecar.checksumsWhenRequired=true \
+  --set $P.s3.secretAccessKey.name=store-creds --set $P.s3.secretAccessKey.key=ACCESS_SECRET_KEY \
+  > "$WK/kc.log" 2>&1 && pass "keycloak chart installed (objectStore enabled)" || { tail -20 "$WK/kc.log"; die "keycloak chart"; }
+# the checksum env must reach the plugin sidecar in the instance pod (documented workaround for stores that reject boto3 checksums)
+sidecar_env() { kc -n "$NS" get pod $DB-1 -o json | jq -e '[(.spec.containers[],.spec.initContainers[]?)|.env[]?|select(.name=="AWS_REQUEST_CHECKSUM_CALCULATION" and .value=="when_required")]|length>0'; }
+for k in objectstore/$STORE scheduledbackup/$STORE; do kc -n "$NS" get "$k" >/dev/null 2>&1 && pass "rendered $k" || fail "missing $k"; done
+
+step "Cluster Ready, WAL archiving OK, base backup"
+waitfor 120 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/$DB --timeout=5s && pass "CNPG cluster Ready" || die "CNPG cluster not Ready"
+if waitfor 60 kc -n "$NS" wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/$DB --timeout=5s; then
+  pass "ContinuousArchiving condition True"
+else
+  fail "ContinuousArchiving not True"; kc -n "$NS" get cluster $DB -o jsonpath='{.status.conditions}'; echo
+fi
+backup_done() { kc -n "$NS" get backup -o json | jq -e '[.items[]|select(.spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
+waitfor 120 backup_done && pass "immediate base backup completed (method plugin)" || { kc -n "$NS" get backup -o wide; die "no completed base backup"; }
+
+waitfor 12 sidecar_env && pass "AWS_REQUEST_CHECKSUM_CALCULATION=when_required reached the instance pod's sidecar" || { fail "checksum env not in the instance pod"; kc -n "$NS" get pod $DB-1 -o json | jq -c '[(.spec.containers[],.spec.initContainers[]?)|{name,env:[.env[]?.name]}]'; kc -n "$NS" get objectstore $STORE -o jsonpath='{.spec.instanceSidecarConfiguration}'; echo; }
+
+step "marker rows and the recovery point"
+sql $DB "create table pitr_marker(id text primary key, at timestamptz default now())" >/dev/null
+sql $DB "insert into pitr_marker(id) values ('A')" >/dev/null
+sleep 3
+T=$(sql $DB "select to_char(now() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')")
+sleep 3
+sql $DB "insert into pitr_marker(id) values ('B')" >/dev/null
+echo "EVIDENCE recovery target T=$T"
+echo "EVIDENCE original rows with commit times: $(sql $DB "select string_agg(id||'@'||to_char(at at time zone 'UTC','HH24:MI:SS.US'), ' ' order by id) from pitr_marker")"
+W=$(sql $DB "select pg_walfile_name(pg_current_wal_lsn())")
+sql $DB "select pg_switch_wal()" >/dev/null
+archived() { local last; last=$(sql $DB "select coalesce(last_archived_wal,'') from pg_stat_archiver"); [[ "$last" > "$W" || "$last" == "$W" ]]; }
+waitfor 60 archived && pass "WAL segment $W (holding row B) archived" || { sql $DB "select * from pg_stat_archiver"; die "WAL segment not archived"; }
+
+# recovery <name> [targetTime]
+recover() {
+  local name=$1 target=${2:-}
+  cat > "$WK/$name.yaml" <<YAML
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: $name
+  namespace: $NS
+spec:
+  instances: 1
+  storage:
+    size: 1Gi
+  bootstrap:
+    recovery:
+      source: origin
+      database: keycloak
+      owner: keycloak
+$( [ -n "$target" ] && printf '      recoveryTarget:\n        targetTime: "%s"\n' "$target" )
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: $STORE
+          serverName: $DB
+YAML
+  kc apply -f "$WK/$name.yaml" >/dev/null
+}
+rows() { sql "$1" "select coalesce(string_agg(id, ',' order by id),'') from pitr_marker"; }
+
+step "recovery to T"
+recover keycloak-db-pitr "$T"
+waitfor 180 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-pitr --timeout=5s && pass "PITR cluster Ready" || { kc -n "$NS" get cluster,pods; die "PITR cluster not Ready"; }
+R=$(rows keycloak-db-pitr); echo "EVIDENCE PITR cluster rows (target $T): [$R]"
+[ "$R" = "A" ] && pass "PITR: row A present, row B ABSENT" || fail "PITR rows are [$R], expected [A]"
+
+step "control: recovery to the latest point"
+recover keycloak-db-latest
+waitfor 180 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-latest --timeout=5s && pass "latest cluster Ready" || { kc -n "$NS" get cluster,pods; die "latest cluster not Ready"; }
+R=$(rows keycloak-db-latest); echo "EVIDENCE latest-recovery rows: [$R]"
+[ "$R" = "A,B" ] && pass "control: recovery without a target has A and B" || fail "latest rows are [$R], expected [A,B]"
+
+step "control: the original cluster"
+R=$(rows $DB); echo "EVIDENCE original rows: [$R]"
+[ "$R" = "A,B" ] && pass "control: the original cluster still has A and B" || fail "original rows are [$R], expected [A,B]"
+
+step "restore THROUGH VALUES: recovery.* with target T"
+# free the hand-made recovery clusters (memory); the chart-rendered one is what is tested from here
+kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db-pitr keycloak-db-latest --wait=true >/dev/null 2>&1
+RC=db.cloudnativepg.recovery
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored \
+  --set $RC.target.time="$T" --set $RC.archive.enabled=true > "$WK/kc-up1.log" 2>&1 \
+  && pass "helm upgrade with recovery.enabled and target.time" || { tail -20 "$WK/kc-up1.log"; die "helm upgrade (recovery)"; }
+waitfor 180 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "chart-rendered recovery Cluster Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
+R=$(rows keycloak-db-restored); echo "EVIDENCE values-restored cluster rows (target $T): [$R]"
+[ "$R" = "A" ] && pass "values restore: row A present, row B ABSENT" || fail "values-restore rows are [$R], expected [A]"
+R=$(rows $DB); echo "EVIDENCE main cluster rows after the restore: [$R]"
+[ "$R" = "A,B" ] && pass "values restore: the main Cluster still has A and B" || fail "main rows are [$R], expected [A,B]"
+waitfor 60 kc -n "$NS" wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s \
+  && pass "recovery Cluster archives under its own serverName (ContinuousArchiving True)" || fail "recovery Cluster is not archiving"
+kc -n "$NS" get cluster keycloak-db-restored -o jsonpath='{.spec.plugins[0].parameters}'; echo
+kc_db() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.spec.db.host,.spec.db.usernameSecret.name,.spec.db.passwordSecret.name]|join(" ")'; }
+[ "$(kc_db)" = "$DB-rw $DB-app $DB-app" ] && pass "Keycloak CR serves the main cluster (serve: main)" || fail "Keycloak CR db is [$(kc_db)] with serve main"
+
+step "serve: recovery, then back to main"
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.serve=recovery > "$WK/kc-up2.log" 2>&1 || { tail -20 "$WK/kc-up2.log"; die "helm upgrade (serve recovery)"; }
+echo "EVIDENCE Keycloak CR db with serve=recovery: [$(kc_db)]"
+[ "$(kc_db)" = "keycloak-db-restored-rw keycloak-db-restored-app keycloak-db-restored-app" ] && pass "serve: recovery points the Keycloak CR at the recovery cluster (host and Secret)" || fail "serve recovery: [$(kc_db)]"
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.serve=main > "$WK/kc-up3.log" 2>&1 || { tail -20 "$WK/kc-up3.log"; die "helm upgrade (serve main)"; }
+[ "$(kc_db)" = "$DB-rw $DB-app $DB-app" ] && pass "serve: main points it back" || fail "serve main again: [$(kc_db)]"
+
+step "promote the restored cluster to the main (the documented procedure)"
+# One upgrade: the restored Cluster's name becomes db.cloudnativepg.clusterName, recovery.* is switched off. The old main
+# drops out of the manifest and is KEPT (not deleted); the restored Cluster becomes the chart's main Cluster.
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.clusterName=keycloak-db-restored \
+  --set $RC.enabled=false --set $RC.archive.enabled=false --set db.cloudnativepg.serve=main > "$WK/kc-up4.log" 2>&1 \
+  && pass "helm upgrade: clusterName=keycloak-db-restored, recovery off" || { tail -20 "$WK/kc-up4.log"; fail "promotion upgrade"; }
+waitfor 120 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "promoted Cluster Ready" || { kc -n "$NS" get cluster,pods; fail "promoted Cluster not Ready"; }
+R=$(rows keycloak-db-restored); echo "EVIDENCE promoted cluster rows: [$R]"
+[ "$R" = "A" ] && pass "promoted Cluster holds the restored data [A]" || fail "promoted rows are [$R]"
+[ "$(kc_db)" = "keycloak-db-restored-rw keycloak-db-restored-app keycloak-db-restored-app" ] && pass "Keycloak CR serves the promoted cluster as the main" || fail "after promotion the Keycloak CR db is [$(kc_db)]"
+kc -n "$NS" get cluster.postgresql.cnpg.io $DB >/dev/null 2>&1 && pass "the old main Cluster was kept" || fail "the old main Cluster was deleted by the promotion"
+waitfor 60 kc -n "$NS" wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "promoted Cluster archives to the new ObjectStore" || fail "promoted Cluster not archiving"
+promoted_backup() { kc -n "$NS" get backup -o json | jq -e '[.items[]|select(.spec.cluster.name=="keycloak-db-restored" and .spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
+waitfor 120 promoted_backup && pass "promoted Cluster has its own completed base backup" || { kc -n "$NS" get backup -o wide; fail "no completed base backup of the promoted Cluster"; }
+
+step "keep: helm uninstall must not delete either Cluster or its PVC"
+hm uninstall keycloak -n "$NS" > "$WK/kc-un.log" 2>&1 && pass "helm uninstall" || { tail "$WK/kc-un.log"; fail "helm uninstall"; }
+sleep 20
+kc -n "$NS" get keycloak keycloak >/dev/null 2>&1 && fail "control: the Keycloak CR survived the uninstall (the uninstall did not happen)" || pass "control: the Keycloak CR is gone (the release was really removed)"
+for c in $DB keycloak-db-restored; do
+  kc -n "$NS" get cluster.postgresql.cnpg.io "$c" >/dev/null 2>&1 && pass "Cluster $c survived helm uninstall" || fail "Cluster $c was deleted by helm uninstall"
+  kc -n "$NS" get pvc "$c-1" >/dev/null 2>&1 && pass "PVC $c-1 survived helm uninstall" || fail "PVC $c-1 was deleted by helm uninstall"
+done
+kc -n "$NS" get objectstore.barmancloud.cnpg.io "$STORE" >/dev/null 2>&1 && pass "ObjectStore survived helm uninstall" || fail "ObjectStore was deleted by helm uninstall"
+
+echo; echo "RESULT fails=$FAILS $(now)"
+exit "$FAILS"

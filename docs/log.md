@@ -72,6 +72,20 @@ objects behind. The label is now `{{ .Release.Service }}` (renders `Helm`), the 
 those four lines; the selectors still hold only `app.kubernetes.io/name`. No version change; it ships with the
 next release.
 
+## 2026-12-19 — keycloak: opt-in object-store backups with point-in-time restore (barman-cloud plugin)
+
+**keycloak**: `db.cloudnativepg.backup.objectStore` renders an `ObjectStore`, the Cluster's `spec.plugins`
+entry and a `ScheduledBackup` (method plugin) through the CNPG barman-cloud plugin (v0.16.0, CloudNativePG >= 1.30,
+cert-manager). Credentials are Secret references only, exactly one kind (`s3` or `google`); no credentials, two
+kinds, a missing name/key or a cluster without the plugin refuses to render. Off by default and the default render
+is unchanged apart from the keep annotation below (`hack/check-object-store-backups.py`: feature off equals the keys being absent, and the only difference from the last release is that annotation). The README documents the
+restore recipe; the `e2e-backups` workflow proves it on kind (a recovery to a target time holds the earlier row and
+not the later one, a recovery without a target holds both).
+
+Also: every Cluster the chart renders and the ObjectStore now carry `helm.sh/resource-policy: keep` (an uninstall, a
+`db.provider` or `clusterName` change used to delete the Cluster and CNPG its PVCs), and `db.cloudnativepg.recovery` /
+`serve` restore side by side (a second Cluster, then a values switch).
+
 ## 2026-11-15 — keycloak: opt-in CNPG volume-snapshot backups; reuse-values gate covers every release
 
 **keycloak**: `db.cloudnativepg.backup.volumeSnapshot.className` renders the Cluster's

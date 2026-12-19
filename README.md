@@ -81,6 +81,131 @@ Set `hostname-strict=false` via `keycloak.additionalOptions` when in-cluster cal
 the config KOG) reach the server by its Service name. The full surface and invariants are in
 [docs/configuration.md](docs/configuration.md).
 
+## Backups and point-in-time restore (CNPG database)
+
+`db.cloudnativepg.backup.objectStore` (off by default) archives the Keycloak database's WAL and base backups to an
+object store through the **CloudNativePG barman-cloud plugin** (CNPG-I), so the database can be restored to any
+moment inside the retention window. It is the supported replacement for the in-tree `spec.backup.barmanObjectStore`.
+
+**Cluster prerequisites** (once, beside CloudNativePG): CloudNativePG **>= 1.30**, **cert-manager**, and the plugin
+installed in the operator's namespace. Tested with **plugin-barman-cloud v0.16.0** (the latest release; it requires
+CloudNativePG 1.30 or later, tested on 1.30.1) and cert-manager v1.21.4:
+
+```bash
+kubectl apply -f https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v0.16.0/manifest.yaml
+kubectl -n cnpg-system rollout status deploy/barman-cloud
+```
+
+Enabled, the chart refuses to render when `barmancloud.cnpg.io/v1/ObjectStore` is not served, naming the plugin; for an
+offline `helm template` pass `--api-versions barmancloud.cnpg.io/v1/ObjectStore`. The credentials are Secret
+**references** only (`{name, key}`); the schema has no field for a literal value. Exactly one kind: `s3`
+(`accessKeyId` + `secretAccessKey`, optional `region`) or `google` (`applicationCredentials` or
+`gkeEnvironment: true`). Azure is not offered: its credential model has five alternatives and does not map onto the
+same shape, so use the plugin's own `ObjectStore` for it.
+
+```yaml
+db:
+  cloudnativepg:
+    backup:
+      objectStore:
+        enabled: true
+        destinationPath: s3://example-bucket/keycloak
+        endpointURL: https://s3.example.invalid     # only for S3-compatible stores that are not AWS
+        retentionPolicy: 30d
+        s3:
+          accessKeyId:
+            name: backup-store-credentials
+            key: ACCESS_KEY_ID
+          secretAccessKey:
+            name: backup-store-credentials
+            key: ACCESS_SECRET_KEY
+```
+
+It renders an `ObjectStore` named `<clusterName>-objectstore`, the Cluster's `spec.plugins` entry
+(`barman-cloud.cloudnative-pg.io`, `isWALArchiver: true`) and a `ScheduledBackup` (`method: plugin`, default
+`0 0 2 * * *`, an immediate first base backup). The data lands under `<serverName>/` in the bucket (`serverName`
+defaults to the cluster name). The retention policy is a recovery window: the plugin deletes backups and WAL older than
+it, after the next base backup completes.
+
+**Google Cloud Storage through its S3 interoperability endpoint.** Use the `s3` credential kind with HMAC keys
+(a service account's access key and secret, stored in a Secret you create) and the GCS endpoint:
+
+```yaml
+        destinationPath: s3://example-bucket/keycloak
+        endpointURL: https://storage.googleapis.com
+        sidecar:
+          checksumsWhenRequired: true
+```
+
+The plugin's sidecar image (v0.16.0) pins **barman 3.20.1 with boto3 1.43.126** (`containers/sidecar-requirements.txt`
+in the plugin repository). boto3 >= 1.36 sends default request checksums and validates response checksums, which some
+non-AWS S3 endpoints reject. The plugin documents the workaround in its Object Store Providers page: the
+`ObjectStore`'s `instanceSidecarConfiguration.env` (a first-class field of the CRD) set to
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`.
+`sidecar.checksumsWhenRequired: true` renders exactly those two variables. `s3AddressingStyle` (`auto`, `virtual` or `path`, passed to the plugin as is) selects path-style for stores that need it. It is off by default (the ObjectStore is then
+unchanged); CI enables it against the in-cluster store and checks the variables reach the sidecar, but CI cannot reach
+GCS, so whether GCS needs it, and that the rest of the path works there, is not verified by CI. The native `google`
+credential kind (a `gs://` path) is the alternative and does not use boto3.
+
+**Relation to volume snapshots.** `backup.volumeSnapshot.className` is a separate, independent path (CSI snapshots of
+the PVC). Both can be enabled; they do not share state. Only the object store gives point-in-time recovery, because it
+holds the WAL stream.
+
+### The database is never deleted by Helm
+
+Every CloudNativePG `Cluster` this chart renders (the main one and the recovery one) and the `ObjectStore` carry
+`helm.sh/resource-policy: keep`. Removing a `Cluster` makes CloudNativePG delete its PVCs, i.e. the Keycloak database, so
+a `helm uninstall`, a `db.provider` change or a `db.cloudnativepg.clusterName` change must not do it as a side effect.
+Removing a cluster is an explicit `kubectl delete cluster.postgresql.cnpg.io <name>`, never a values change. The other
+side of it: after an uninstall the kept objects remain, and installing again under the same names needs them removed or
+adopted first. Do not `kubectl delete` the main Cluster while the chart still renders it: the next upgrade recreates it
+empty.
+
+### Restoring to a point in time
+
+A restore is two values changes and nothing is overwritten. `db.cloudnativepg.recovery` renders a **second** Cluster next
+to the untouched main one, bootstrapped (`bootstrap.recovery`) from the object store through the plugin; `serve` then
+selects which Cluster Keycloak connects to.
+
+1. **Restore** (values):
+
+   ```yaml
+   db:
+     cloudnativepg:
+       recovery:
+         enabled: true
+         clusterName: keycloak-db-restored     # required; must differ from clusterName
+         target:
+           time: "2026-01-01T12:00:00+00:00"   # UTC RFC 3339; or lsn, or name; none = latest archived WAL
+         # source.objectStore defaults to this chart's own ObjectStore, source.serverName to clusterName
+   ```
+
+   The target must lie after the first completed base backup and before the last archived WAL. The recovery Cluster is
+   sized like the main one (`instances`, `storage`, `imageName`) and does **not** archive.
+2. **Verify** the data on it before anything points at it:
+   `kubectl wait --for=condition=Ready cluster/keycloak-db-restored --timeout=10m`, then
+   `kubectl exec keycloak-db-restored-1 -c postgres -- psql -U postgres -d keycloak`. Keycloak still uses the main one.
+3. **Switch**: `db.cloudnativepg.serve: recovery` points the `Keycloak` CR's database host and Secret at
+   `keycloak-db-restored-rw` and `keycloak-db-restored-app`. It is refused unless `recovery.enabled`. Scale Keycloak down
+   (`keycloak.instances`) in the same change if no writes may reach the old database meanwhile.
+4. **Roll back**: `serve: main`. Both Clusters stay; nothing is deleted.
+
+`recovery.archive.enabled: true` makes the recovery Cluster archive WAL to this chart's ObjectStore under its **own**
+`serverName` (default its clusterName). The render refuses the source's serverName (the Cluster would write into the
+archive it restores from) and the main cluster's.
+
+**Promoting the restored cluster to be the main** (once verified and served). In one `helm upgrade`: set
+`db.cloudnativepg.clusterName` to the restored Cluster's name, `recovery.enabled: false` and `serve: main`. The restored
+Cluster then becomes the chart's main Cluster (and gets its own ObjectStore, ScheduledBackup and immediate base backup);
+the old main drops out of the manifest and is kept, to be removed later with `kubectl delete`. The CI job exercises this
+(the Cluster stays Ready with its data, Keycloak serves it, and it takes its own base backup); the old archive stays in
+the bucket under the old serverName.
+
+The same, by hand without values, is a recovery `Cluster` with `bootstrap.recovery.source` pointing at an
+`externalClusters` entry whose plugin parameters are `barmanObjectName: <clusterName>-objectstore` and
+`serverName: <the source's serverName>`, plus `recoveryTarget.targetTime`; the CI job `e2e-backups` does that too and
+asserts the rows.
+
 ## Examples
 
 - [examples/minimal-server](examples/minimal-server/README.md) — the smallest complete

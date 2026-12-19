@@ -14,6 +14,11 @@ metadata:
   name: {{ .Values.db.cloudnativepg.clusterName }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
+  annotations:
+    {{- /* Helm must never delete the database: removing a Cluster makes CNPG delete its PVCs. Without this, a
+         helm uninstall, a db.provider change or a db.cloudnativepg.clusterName change deletes the Keycloak
+         database. Removing a cluster is an explicit `kubectl delete`, never a values side effect. */}}
+    helm.sh/resource-policy: keep
 spec:
   instances: {{ .Values.db.cloudnativepg.instances }}
   {{- with .Values.db.cloudnativepg.imageName }}
@@ -32,6 +37,18 @@ spec:
   backup:
     volumeSnapshot:
       className: {{ . | quote }}
+  {{- end }}
+  {{- /* Opt-in object-store backups (barman-cloud plugin): WAL archiving to the ObjectStore rendered by
+       templates/objectstore-cnpg.yaml, which also validates the values. Independent of volumeSnapshot above. */ -}}
+  {{- if dig "backup" "objectStore" "enabled" false .Values.db.cloudnativepg }}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ .Values.db.cloudnativepg.clusterName }}-objectstore
+        {{- with dig "backup" "objectStore" "serverName" "" .Values.db.cloudnativepg }}
+        serverName: {{ . | quote }}
+        {{- end }}
   {{- end }}
   bootstrap:
     initdb:
