@@ -272,7 +272,7 @@ then the `keycloak` chart, each with explicit values and never `--reuse-values`.
 2. **Keycloak database migrations are one-way.** The first start of a newer server migrates the schema in place
    (`migration_model`); an older server cannot run against the migrated database.
 3. **Rollback is a restore, not a downgrade.** Set `db.cloudnativepg.recovery.enabled`, `recovery.clusterName` and
-   `recovery.target.time` (a time before the upgrade, after the backup), wait for the restored Cluster, then
+   `recovery.target.time` (a time before the upgrade, after the backup) and `recovery.imageName` (the main Cluster's `status.image`, read before the upgrade), wait for the restored Cluster, then
    `db.cloudnativepg.serve: recovery` together with the old `keycloak.image` (see "Restoring to a point in time").
    Changes made after that time are not in the restored database.
 
