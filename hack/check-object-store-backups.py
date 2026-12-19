@@ -120,9 +120,13 @@ try:
         errors.append("positive control (1): the enabled render equals the absent-keys render")
     # 2. only the keep annotation differs from the last release
     base = tag_chart(work, tag)
+    # The default server image moves with a Keycloak bump and is not what this gate is about: render head and release with the
+    # release's image, so only the object-store changes can differ.
+    PIN.extend(["--set", "keycloak.image=" + yaml.safe_load((Path(base) / "values.yaml").read_text())["keycloak"]["image"]])
     rcb, basetxt, errb = render(base, api=False)
     if rcb:
         sys.exit(f"::error::render of tag {tag} failed: {errb[:200]}")
+    _, head, _ = render(chart, api=False)
     if head != basetxt:
         errors.append(f"the default render differs from {tag}")
     cases = {
