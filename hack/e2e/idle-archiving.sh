@@ -46,6 +46,7 @@ trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
 sql() { kc -n "$NS" exec $DB-1 -c postgres -- psql -U postgres -d keycloak -v ON_ERROR_STOP=1 -At -F '|' -c "$1"; }
 die() { fail "$*"; exit 1; }
+stamp_chart() { rm -rf "$2"; cp -r "$1" "$2" && sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" "$2/Chart.yaml" && rm -f "$2/Chart.yaml.bak"; }
 source "$ROOT/hack/e2e/lib.sh"
 
 step "kind cluster"; stack_kind
