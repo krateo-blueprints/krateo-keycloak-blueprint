@@ -2,15 +2,9 @@ name: e2e-idle-archiving
 
 # RECORD-ONLY measurement (hack/e2e/idle-archiving.sh): the longest gap between two archived WAL files of an IDLE Keycloak + CloudNativePG
 # install with the object store on. It decides the default of db.cloudnativepg.backup.objectStore.alerts.absenceWindow. It asserts only that
-# the install comes up and archives at least once. Run on demand, and on a pull request that touches its own files or the alert template.
+# the install comes up and archives at least once. Run on demand only (workflow_dispatch): it takes about 75 minutes and asserts nothing about the gaps.
 # No secrets: the store and its credentials live and die inside the kind cluster.
 on:
-  pull_request:
-    paths:
-      - "hack/e2e/idle-archiving.sh"
-      - "hack/e2e/lib.sh"
-      - ".github/workflows/e2e-idle-archiving.yaml"
-      - "helm/keycloak/templates/alert-archiving.yaml"
   workflow_dispatch:
     inputs:
       idle_minutes:

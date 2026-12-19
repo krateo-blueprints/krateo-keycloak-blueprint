@@ -329,10 +329,14 @@ Prerequisites, none installed by this chart:
 
 Keep in mind:
 
-- `absenceWindow` must exceed CloudNativePG's `archive_timeout` (5min; the chart refuses 5m or less) and only holds while the
-  database writes: PostgreSQL switches the WAL segment on `archive_timeout` only if there was WAL activity since the last one, so a
-  database that is idle for the whole window can fire the stopped alert. Raise `absenceWindow` (up to `1d`; the daily base backup ends
-  with a WAL switch) when the database may sit idle. How much a running Keycloak server writes, and this idle behaviour, are not tested here.
+- `absenceWindow` must exceed CloudNativePG's `archive_timeout` (5min; the chart refuses 5m or less). PostgreSQL switches the WAL segment
+  on `archive_timeout` only if there was WAL activity since the last one, so a database nobody writes to can archive nothing for longer
+  than the window. Measured (`hack/e2e/idle-archiving.sh`, workflow `e2e-idle-archiving`, one run on CloudNativePG 1.30.1): a Keycloak server
+  that was left running with no logins archived a WAL file every 5.0 minutes for 45 minutes (9 archives, max and p95 gap 5.0 min), so the
+  15m default is three times the measured gap. The database still received about 36 commits a minute from the idle Keycloak and its WAL advanced
+  by a few hundred bytes a minute, plus a timed checkpoint every 5 minutes; which of them forces each switch was not separated. A database
+  WITHOUT a running Keycloak, or with a different workload, was not measured: raise `absenceWindow` (up to `1d`; the daily base backup
+  ends with a WAL switch) if it can sit fully idle.
 - A planned outage of the store or of the database makes both fire: declare a `MaintenanceWindow` (alert-provider) instead of
   disabling the alerts.
 - The alerts watch the main Cluster only (`db.cloudnativepg.clusterName`); a recovery Cluster with `recovery.archive.enabled` is not covered.

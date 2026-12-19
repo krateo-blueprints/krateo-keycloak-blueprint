@@ -20,7 +20,7 @@ line is seen in `absenceWindow` (alert-provider has `thresholdType: below` for a
 Gap closed: archiving could stop while the base backups still succeeded, silently stretching the real RPO to the last base backup, up to 24 h.
 Off by default, the render is byte-identical to 0.10.0; the CRD is not installed by the chart (`alert-provider-crds`). The predicates were run
 by clickhouse-local over the real logs of a healthy, a credential-broken and a restored archiving window in e2e-backups; HyperDX itself is not in CI.
-Not tested: a database idle for the whole window (WAL switches on `archive_timeout` only after WAL activity).
+Default `absenceWindow` 15m set from a measurement (workflow `e2e-idle-archiving`, run 50536626163, 2026-12-19, CloudNativePG 1.30.1): an idle Keycloak server (no logins, about 36 commits a minute of its own) left for 45 min archived every 5.0 min (9 archives, max and p95 gap 5.0 min, WAL advancing a few hundred bytes a minute plus a timed checkpoint every 5 min); 15m is three times that. A database without a running Keycloak was not measured.
 
 ## 2026-12-19 — Keycloak 26.8.3: operator, server image, CRDs and an upgrade e2e (security)
 
