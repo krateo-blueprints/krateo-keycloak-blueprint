@@ -78,9 +78,13 @@ next release.
 entry and a `ScheduledBackup` (method plugin) through the CNPG barman-cloud plugin (v0.16.0, CloudNativePG >= 1.30,
 cert-manager). Credentials are Secret references only, exactly one kind (`s3` or `google`); no credentials, two
 kinds, a missing name/key or a cluster without the plugin refuses to render. Off by default and the default render
-is byte-identical to the previous release (`hack/check-object-store-backups.py`). The README documents the
+is unchanged apart from the keep annotation below (`hack/check-object-store-backups.py`: feature off equals the keys being absent, and the only difference from the last release is that annotation). The README documents the
 restore recipe; the `e2e-backups` workflow proves it on kind (a recovery to a target time holds the earlier row and
 not the later one, a recovery without a target holds both).
+
+Also: every Cluster the chart renders and the ObjectStore now carry `helm.sh/resource-policy: keep` (an uninstall, a
+`db.provider` or `clusterName` change used to delete the Cluster and CNPG its PVCs), and `db.cloudnativepg.recovery` /
+`serve` restore side by side (a second Cluster, then a values switch).
 
 ## 2026-11-15 — keycloak: opt-in CNPG volume-snapshot backups; reuse-values gate covers every release
 

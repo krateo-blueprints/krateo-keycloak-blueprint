@@ -142,7 +142,7 @@ in the plugin repository). boto3 >= 1.36 sends default request checksums and val
 non-AWS S3 endpoints reject. The plugin documents the workaround in its Object Store Providers page: the
 `ObjectStore`'s `instanceSidecarConfiguration.env` (a first-class field of the CRD) set to
 `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`.
-`sidecar.checksumsWhenRequired: true` renders exactly those two variables. It is off by default (the ObjectStore is then
+`sidecar.checksumsWhenRequired: true` renders exactly those two variables. `s3AddressingStyle` (`auto`, `virtual` or `path`, passed to the plugin as is) selects path-style for stores that need it. It is off by default (the ObjectStore is then
 unchanged); CI enables it against the in-cluster store and checks the variables reach the sidecar, but CI cannot reach
 GCS, so whether GCS needs it, and that the rest of the path works there, is not verified by CI. The native `google`
 credential kind (a `gs://` path) is the alternative and does not use boto3.
@@ -151,52 +151,60 @@ credential kind (a `gs://` path) is the alternative and does not use boto3.
 the PVC). Both can be enabled; they do not share state. Only the object store gives point-in-time recovery, because it
 holds the WAL stream.
 
+### The database is never deleted by Helm
+
+Every CloudNativePG `Cluster` this chart renders (the main one and the recovery one) and the `ObjectStore` carry
+`helm.sh/resource-policy: keep`. Removing a `Cluster` makes CloudNativePG delete its PVCs, i.e. the Keycloak database, so
+a `helm uninstall`, a `db.provider` change or a `db.cloudnativepg.clusterName` change must not do it as a side effect.
+Removing a cluster is an explicit `kubectl delete cluster.postgresql.cnpg.io <name>`, never a values change. The other
+side of it: after an uninstall the kept objects remain, and installing again under the same names needs them removed or
+adopted first. Do not `kubectl delete` the main Cluster while the chart still renders it: the next upgrade recreates it
+empty.
+
 ### Restoring to a point in time
 
-The order of operations (the CI job `e2e-backups` runs steps 2 to 4 and checks the rows):
+A restore is two values changes and nothing is overwritten. `db.cloudnativepg.recovery` renders a **second** Cluster next
+to the untouched main one, bootstrapped (`bootstrap.recovery`) from the object store through the plugin; `serve` then
+selects which Cluster Keycloak connects to.
 
-1. Pick the target time (UTC, RFC 3339) and confirm it falls after the first completed base backup and before the last
-   archived WAL: `kubectl get backup` and the bucket.
-2. Apply a recovery `Cluster` under a **new name**, reading the same `ObjectStore` and `serverName` as the source:
+1. **Restore** (values):
 
-```yaml
-apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
-metadata:
-  name: keycloak-db-restored
-spec:
-  instances: 1
-  storage:
-    size: 1Gi
-  bootstrap:
-    recovery:
-      source: origin
-      database: keycloak
-      owner: keycloak
-      recoveryTarget:
-        targetTime: "2026-01-01T12:00:00+00:00"   # omit recoveryTarget to recover to the latest archived WAL
-  externalClusters:
-    - name: origin
-      plugin:
-        name: barman-cloud.cloudnative-pg.io
-        parameters:
-          barmanObjectName: keycloak-db-objectstore   # <clusterName>-objectstore
-          serverName: keycloak-db                      # the source's serverName (default: its cluster name)
-```
+   ```yaml
+   db:
+     cloudnativepg:
+       recovery:
+         enabled: true
+         clusterName: keycloak-db-restored     # required; must differ from clusterName
+         target:
+           time: "2026-01-01T12:00:00+00:00"   # UTC RFC 3339; or lsn, or name; none = latest archived WAL
+         # source.objectStore defaults to this chart's own ObjectStore, source.serverName to clusterName
+   ```
 
-3. Wait for it: `kubectl wait --for=condition=Ready cluster/keycloak-db-restored --timeout=10m`.
-4. Check the data before switching anything (`kubectl exec keycloak-db-restored-1 -c postgres -- psql -U postgres -d keycloak`).
-5. Point Keycloak at it. The restored cluster publishes `keycloak-db-restored-rw` and `keycloak-db-restored-app`. With
-   this chart that is a values change to external mode, which reads the credentials from an existing Secret:
-   `db.provider: external`, `db.host: keycloak-db-restored-rw`, `db.secret.create: false`,
-   `db.secret.name: keycloak-db-restored-app` (keys `username` and `password`, the defaults). Scale Keycloak down first
-   (`keycloak.instances`) if you need no writes to the old database while you switch. This switch is documented, not
-   exercised by CI.
-6. The recovery Cluster above does **not** archive. To keep protecting the restored database add a `spec.plugins` entry
-   to it with its **own** `ObjectStore` or a different `serverName` (never the source's: one archive path holds one
-   server's WAL and base backups, and a second cluster writing there mixes their lineages).
+   The target must lie after the first completed base backup and before the last archived WAL. The recovery Cluster is
+   sized like the main one (`instances`, `storage`, `imageName`) and does **not** archive.
+2. **Verify** the data on it before anything points at it:
+   `kubectl wait --for=condition=Ready cluster/keycloak-db-restored --timeout=10m`, then
+   `kubectl exec keycloak-db-restored-1 -c postgres -- psql -U postgres -d keycloak`. Keycloak still uses the main one.
+3. **Switch**: `db.cloudnativepg.serve: recovery` points the `Keycloak` CR's database host and Secret at
+   `keycloak-db-restored-rw` and `keycloak-db-restored-app`. It is refused unless `recovery.enabled`. Scale Keycloak down
+   (`keycloak.instances`) in the same change if no writes may reach the old database meanwhile.
+4. **Roll back**: `serve: main`. Both Clusters stay; nothing is deleted.
 
-Deleting the old Cluster is a separate, deliberate step once the restored one is verified.
+`recovery.archive.enabled: true` makes the recovery Cluster archive WAL to this chart's ObjectStore under its **own**
+`serverName` (default its clusterName). The render refuses the source's serverName (the Cluster would write into the
+archive it restores from) and the main cluster's.
+
+**Promoting the restored cluster to be the main** (once verified and served). In one `helm upgrade`: set
+`db.cloudnativepg.clusterName` to the restored Cluster's name, `recovery.enabled: false` and `serve: main`. The restored
+Cluster then becomes the chart's main Cluster (and gets its own ObjectStore, ScheduledBackup and immediate base backup);
+the old main drops out of the manifest and is kept, to be removed later with `kubectl delete`. The CI job exercises this
+(the Cluster stays Ready with its data, Keycloak serves it, and it takes its own base backup); the old archive stays in
+the bucket under the old serverName.
+
+The same, by hand without values, is a recovery `Cluster` with `bootstrap.recovery.source` pointing at an
+`externalClusters` entry whose plugin parameters are `barmanObjectName: <clusterName>-objectstore` and
+`serverName: <the source's serverName>`, plus `recoveryTarget.targetTime`; the CI job `e2e-backups` does that too and
+asserts the rows.
 
 ## Examples
 

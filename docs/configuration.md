@@ -64,8 +64,14 @@ publishes.
 | `db.cloudnativepg.backup.objectStore.s3.*` / `.google.*` | empty | credentials by Secret reference `{name, key}` only: `s3.accessKeyId`, `s3.secretAccessKey`, optional `s3.region`; or `google.applicationCredentials` or `google.gkeEnvironment: true`. Exactly one kind; none, two or a missing name/key refuses to render. There is no field for a literal secret. |
 | `db.cloudnativepg.backup.objectStore.retentionPolicy` | `""` | barman recovery window (`30d`, `4w`, `3m`); empty keeps everything. |
 | `db.cloudnativepg.backup.objectStore.wal.compression` / `.wal.maxParallel` / `.data.compression` | `""` / `0` / `""` | plugin compression (enums per the plugin) and WAL archive parallelism (0 = plugin default). |
+| `db.cloudnativepg.backup.objectStore.s3AddressingStyle` | `""` | passed to the plugin's `s3AddressingStyle` (`auto`, `virtual`, `path`); empty = the plugin default. For S3-compatible stores that need path-style. |
 | `db.cloudnativepg.backup.objectStore.sidecar.checksumsWhenRequired` | `false` | `true` sets `AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION` to `when_required` on the plugin sidecar (`instanceSidecarConfiguration.env`), the plugin's documented workaround for S3-compatible stores that reject boto3's default checksums (the sidecar ships boto3 1.43.126). See the README section on Google Cloud Storage. |
 | `db.cloudnativepg.backup.objectStore.scheduledBackup.schedule` / `.immediate` / `.backupOwnerReference` | `0 0 2 * * *` / `true` / `self` | CNPG six-field cron; take a base backup at once (PITR needs one); `none`, `self` or `cluster`. |
+| `db.cloudnativepg.recovery.enabled` / `.clusterName` | `false` / `""` | render a SECOND Cluster, bootstrapped (`bootstrap.recovery`) from the object store through the barman-cloud plugin, next to the untouched main Cluster. `clusterName` is required and must differ from `db.cloudnativepg.clusterName`. |
+| `db.cloudnativepg.recovery.source.objectStore` / `.source.serverName` | `""` / `""` | the ObjectStore to read (empty = this chart's own) and the source's folder in it (empty = the main clusterName). |
+| `db.cloudnativepg.recovery.target.time` / `.lsn` / `.name` | `""` | the recovery target; at most one; none = the latest archived WAL. |
+| `db.cloudnativepg.recovery.archive.enabled` / `.serverName` | `false` / `""` | let the recovery Cluster archive to this chart's ObjectStore under its own serverName (default its clusterName); the source's and the main's serverName are refused. |
+| `db.cloudnativepg.serve` | `main` | which Cluster the `Keycloak` CR connects to (its `-rw` host and `-app` Secret): `main` or `recovery`. `recovery` is refused unless `recovery.enabled`. |
 
 ### `external` mode (`db.host`, `db.port`, `db.secret.*`)
 

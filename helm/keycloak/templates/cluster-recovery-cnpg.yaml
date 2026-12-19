@@ -1,0 +1,104 @@
+{{- /*
+Opt-in restore side by side: a SECOND CloudNativePG Cluster, bootstrapped with bootstrap.recovery from the object
+store through the barman-cloud plugin, next to the main Cluster (cluster-cnpg.yaml), which is not touched. Verify the
+data on it, then switch Keycloak with db.cloudnativepg.serve=recovery (templates/keycloak.yaml). Like the main
+Cluster it carries helm.sh/resource-policy: keep, so decommissioning either one is an explicit kubectl delete.
+It does NOT archive unless recovery.archive.enabled, and then only under its own serverName. Read with dig, so an
+upgrade with --reuse-values from a release without the keys renders nothing.
+*/ -}}
+{{- $c := .Values.db.cloudnativepg | default dict }}
+{{- $r := dig "recovery" dict $c }}
+{{- if $r.enabled }}
+{{- if ne .Values.db.provider "cloudnativepg" }}
+{{- fail "db.cloudnativepg.recovery.enabled applies only to db.provider=cloudnativepg" }}
+{{- end }}
+{{- $api := "barmancloud.cnpg.io/v1/ObjectStore" }}
+{{- if not (.Capabilities.APIVersions.Has $api) }}
+{{- fail (printf "db.cloudnativepg.recovery.enabled needs the kind ObjectStore (%s), which this cluster does not serve: install the CloudNativePG barman-cloud plugin (plugin-barman-cloud >= 0.16.0, in the CloudNativePG operator's namespace; it needs cert-manager) first. For an offline render (helm template) pass --api-versions %s" $api $api) }}
+{{- end }}
+{{- $main := $c.clusterName }}
+{{- $name := required "db.cloudnativepg.recovery.clusterName is required when recovery.enabled" $r.clusterName }}
+{{- if eq $name $main }}
+{{- fail (printf "db.cloudnativepg.recovery.clusterName must differ from db.cloudnativepg.clusterName (%s): the recovery Cluster is a second Cluster next to the main one" $main) }}
+{{- end }}
+{{- $t := $r.target | default dict }}
+{{- $targets := list }}
+{{- range $k := list "time" "lsn" "name" }}
+{{- if get $t $k }}{{ $targets = append $targets $k }}{{ end }}
+{{- end }}
+{{- if gt (len $targets) 1 }}
+{{- fail (printf "db.cloudnativepg.recovery.target: at most one of time, lsn, name; got %s" (join ", " $targets)) }}
+{{- end }}
+{{- $os := dig "backup" "objectStore" dict $c }}
+{{- $src := $r.source | default dict }}
+{{- $srcStore := $src.objectStore | default "" }}
+{{- if and (not $srcStore) (not $os.enabled) }}
+{{- fail "db.cloudnativepg.recovery needs a source: set recovery.source.objectStore, or enable db.cloudnativepg.backup.objectStore (this chart's own ObjectStore is the default source)" }}
+{{- end }}
+{{- $srcStore = $srcStore | default (printf "%s-objectstore" $main) }}
+{{- $srcServer := $src.serverName | default $main }}
+{{- $arc := $r.archive | default dict }}
+{{- $arcServer := "" }}
+{{- if $arc.enabled }}
+{{- if not $os.enabled }}
+{{- fail "db.cloudnativepg.recovery.archive.enabled archives to this chart's ObjectStore: enable db.cloudnativepg.backup.objectStore" }}
+{{- end }}
+{{- $arcServer = $arc.serverName | default $name }}
+{{- if eq $arcServer $srcServer }}
+{{- fail (printf "db.cloudnativepg.recovery.archive.serverName %q is the source's serverName: the recovery Cluster would write into the archive it restores from; choose its own" $arcServer) }}
+{{- end }}
+{{- if eq $arcServer ($os.serverName | default $main) }}
+{{- fail (printf "db.cloudnativepg.recovery.archive.serverName %q is the main cluster's archive folder; choose its own" $arcServer) }}
+{{- end }}
+{{- end }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ $c.instances }}
+  {{- with $c.imageName }}
+  imageName: {{ . | quote }}
+  {{- end }}
+  storage:
+    size: {{ $c.storage.size | quote }}
+    {{- with $c.storage.storageClass }}
+    storageClass: {{ . | quote }}
+    {{- end }}
+  {{- if $arc.enabled }}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ $main }}-objectstore
+        serverName: {{ $arcServer | quote }}
+  {{- end }}
+  bootstrap:
+    recovery:
+      source: origin
+      database: {{ .Values.db.database }}
+      owner: {{ $c.owner }}
+      {{- if $targets }}
+      recoveryTarget:
+        {{- with $t.time }}
+        targetTime: {{ . | quote }}
+        {{- end }}
+        {{- with $t.lsn }}
+        targetLSN: {{ . | quote }}
+        {{- end }}
+        {{- with $t.name }}
+        targetName: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: {{ $srcStore }}
+          serverName: {{ $srcServer | quote }}
+{{- end }}

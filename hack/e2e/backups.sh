@@ -6,6 +6,8 @@
 #   install -> WAL archiving OK -> immediate base backup completed -> row A -> timestamp T -> row B -> WAL switch
 #   archived -> recovery Cluster with targetTime T: A present, B ABSENT (the PITR proof)
 #   controls: a recovery with no target has A and B; the original cluster still has A and B.
+#   then THROUGH VALUES: recovery.* (target T) -> [A] on a second Cluster, main [A,B]; serve recovery / main repoints the Keycloak CR;
+#   promotion of the restored Cluster; helm uninstall keeps both Clusters and their PVCs.
 # The Keycloak server itself is not started (only the operator's CRDs are applied): the proof is about the database.
 #
 #   hack/e2e/backups.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
@@ -240,6 +242,56 @@ R=$(rows keycloak-db-latest); echo "EVIDENCE latest-recovery rows: [$R]"
 step "control: the original cluster"
 R=$(rows $DB); echo "EVIDENCE original rows: [$R]"
 [ "$R" = "A,B" ] && pass "control: the original cluster still has A and B" || fail "original rows are [$R], expected [A,B]"
+
+step "restore THROUGH VALUES: recovery.* with target T"
+# free the hand-made recovery clusters (memory); the chart-rendered one is what is tested from here
+kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db-pitr keycloak-db-latest --wait=true >/dev/null 2>&1
+RC=db.cloudnativepg.recovery
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set $RC.enabled=true --set $RC.clusterName=keycloak-db-restored \
+  --set $RC.target.time="$T" --set $RC.archive.enabled=true > "$WK/kc-up1.log" 2>&1 \
+  && pass "helm upgrade with recovery.enabled and target.time" || { tail -20 "$WK/kc-up1.log"; die "helm upgrade (recovery)"; }
+waitfor 180 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "chart-rendered recovery Cluster Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
+R=$(rows keycloak-db-restored); echo "EVIDENCE values-restored cluster rows (target $T): [$R]"
+[ "$R" = "A" ] && pass "values restore: row A present, row B ABSENT" || fail "values-restore rows are [$R], expected [A]"
+R=$(rows $DB); echo "EVIDENCE main cluster rows after the restore: [$R]"
+[ "$R" = "A,B" ] && pass "values restore: the main Cluster still has A and B" || fail "main rows are [$R], expected [A,B]"
+waitfor 60 kc -n "$NS" wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s \
+  && pass "recovery Cluster archives under its own serverName (ContinuousArchiving True)" || fail "recovery Cluster is not archiving"
+kc -n "$NS" get cluster keycloak-db-restored -o jsonpath='{.spec.plugins[0].parameters}'; echo
+kc_db() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.spec.db.host,.spec.db.usernameSecret.name,.spec.db.passwordSecret.name]|join(" ")'; }
+[ "$(kc_db)" = "$DB-rw $DB-app $DB-app" ] && pass "Keycloak CR serves the main cluster (serve: main)" || fail "Keycloak CR db is [$(kc_db)] with serve main"
+
+step "serve: recovery, then back to main"
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.serve=recovery > "$WK/kc-up2.log" 2>&1 || { tail -20 "$WK/kc-up2.log"; die "helm upgrade (serve recovery)"; }
+echo "EVIDENCE Keycloak CR db with serve=recovery: [$(kc_db)]"
+[ "$(kc_db)" = "keycloak-db-restored-rw keycloak-db-restored-app keycloak-db-restored-app" ] && pass "serve: recovery points the Keycloak CR at the recovery cluster (host and Secret)" || fail "serve recovery: [$(kc_db)]"
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.serve=main > "$WK/kc-up3.log" 2>&1 || { tail -20 "$WK/kc-up3.log"; die "helm upgrade (serve main)"; }
+[ "$(kc_db)" = "$DB-rw $DB-app $DB-app" ] && pass "serve: main points it back" || fail "serve main again: [$(kc_db)]"
+
+step "promote the restored cluster to the main (the documented procedure)"
+# One upgrade: the restored Cluster's name becomes db.cloudnativepg.clusterName, recovery.* is switched off. The old main
+# drops out of the manifest and is KEPT (not deleted); the restored Cluster becomes the chart's main Cluster.
+hm upgrade keycloak "$WK/keycloak" -n "$NS" --reuse-values --set db.cloudnativepg.clusterName=keycloak-db-restored \
+  --set $RC.enabled=false --set $RC.archive.enabled=false --set db.cloudnativepg.serve=main > "$WK/kc-up4.log" 2>&1 \
+  && pass "helm upgrade: clusterName=keycloak-db-restored, recovery off" || { tail -20 "$WK/kc-up4.log"; fail "promotion upgrade"; }
+waitfor 120 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "promoted Cluster Ready" || { kc -n "$NS" get cluster,pods; fail "promoted Cluster not Ready"; }
+R=$(rows keycloak-db-restored); echo "EVIDENCE promoted cluster rows: [$R]"
+[ "$R" = "A" ] && pass "promoted Cluster holds the restored data [A]" || fail "promoted rows are [$R]"
+[ "$(kc_db)" = "keycloak-db-restored-rw keycloak-db-restored-app keycloak-db-restored-app" ] && pass "Keycloak CR serves the promoted cluster as the main" || fail "after promotion the Keycloak CR db is [$(kc_db)]"
+kc -n "$NS" get cluster.postgresql.cnpg.io $DB >/dev/null 2>&1 && pass "the old main Cluster was kept" || fail "the old main Cluster was deleted by the promotion"
+waitfor 60 kc -n "$NS" wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "promoted Cluster archives to the new ObjectStore" || fail "promoted Cluster not archiving"
+promoted_backup() { kc -n "$NS" get backup -o json | jq -e '[.items[]|select(.spec.cluster.name=="keycloak-db-restored" and .spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
+waitfor 120 promoted_backup && pass "promoted Cluster has its own completed base backup" || { kc -n "$NS" get backup -o wide; fail "no completed base backup of the promoted Cluster"; }
+
+step "keep: helm uninstall must not delete either Cluster or its PVC"
+hm uninstall keycloak -n "$NS" > "$WK/kc-un.log" 2>&1 && pass "helm uninstall" || { tail "$WK/kc-un.log"; fail "helm uninstall"; }
+sleep 20
+kc -n "$NS" get keycloak keycloak >/dev/null 2>&1 && fail "control: the Keycloak CR survived the uninstall (the uninstall did not happen)" || pass "control: the Keycloak CR is gone (the release was really removed)"
+for c in $DB keycloak-db-restored; do
+  kc -n "$NS" get cluster.postgresql.cnpg.io "$c" >/dev/null 2>&1 && pass "Cluster $c survived helm uninstall" || fail "Cluster $c was deleted by helm uninstall"
+  kc -n "$NS" get pvc "$c-1" >/dev/null 2>&1 && pass "PVC $c-1 survived helm uninstall" || fail "PVC $c-1 was deleted by helm uninstall"
+done
+kc -n "$NS" get objectstore.barmancloud.cnpg.io "$STORE" >/dev/null 2>&1 && pass "ObjectStore survived helm uninstall" || fail "ObjectStore was deleted by helm uninstall"
 
 echo; echo "RESULT fails=$FAILS $(now)"
 exit "$FAILS"

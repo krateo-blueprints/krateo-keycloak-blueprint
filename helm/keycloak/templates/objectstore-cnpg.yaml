@@ -74,6 +74,9 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
+  annotations:
+    # Kept like the Cluster it serves: deleting an ObjectStore does not delete the bucket, but a recovery Cluster reads it.
+    helm.sh/resource-policy: keep
 spec:
   {{- if dig "sidecar" "checksumsWhenRequired" false $os }}
   instanceSidecarConfiguration:
@@ -90,6 +93,9 @@ spec:
     destinationPath: {{ $dest | quote }}
     {{- with $os.endpointURL }}
     endpointURL: {{ . | quote }}
+    {{- end }}
+    {{- with $os.s3AddressingStyle }}
+    s3AddressingStyle: {{ . }}
     {{- end }}
     {{- if $useS3 }}
     s3Credentials:

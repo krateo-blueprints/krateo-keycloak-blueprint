@@ -38,3 +38,24 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- randAlphaNum 32 -}}
 {{- end -}}
 {{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     keycloak.dbCluster -- the name of the CloudNativePG Cluster Keycloak connects to (its -rw Service and
+     -app Secret). db.cloudnativepg.serve: main (default) is db.cloudnativepg.clusterName; recovery is
+     db.cloudnativepg.recovery.clusterName and is refused unless recovery.enabled. Read with dig, so an upgrade
+     with --reuse-values from a release without the keys serves the main cluster.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "keycloak.dbCluster" -}}
+{{- $c := .Values.db.cloudnativepg | default dict -}}
+{{- $serve := dig "serve" "main" $c -}}
+{{- if eq $serve "main" -}}
+{{- $c.clusterName -}}
+{{- else if eq $serve "recovery" -}}
+{{- if not (dig "recovery" "enabled" false $c) -}}
+{{- fail "db.cloudnativepg.serve=recovery needs db.cloudnativepg.recovery.enabled=true (there is no recovery cluster to serve)" -}}
+{{- end -}}
+{{- required "db.cloudnativepg.recovery.clusterName is required when serve=recovery" (dig "recovery" "clusterName" "" $c) -}}
+{{- else -}}
+{{- fail (printf "db.cloudnativepg.serve must be main or recovery, got %q" $serve) -}}
+{{- end -}}
+{{- end -}}

@@ -14,13 +14,13 @@ spec:
     vendor: {{ .Values.db.vendor }}
     database: {{ .Values.db.database }}
     {{- if eq .Values.db.provider "cloudnativepg" }}
-    host: {{ .Values.db.cloudnativepg.clusterName }}-rw
+    host: {{ include "keycloak.dbCluster" . }}-rw
     port: 5432
     usernameSecret:
-      name: {{ .Values.db.cloudnativepg.clusterName }}-app
+      name: {{ include "keycloak.dbCluster" . }}-app
       key: username
     passwordSecret:
-      name: {{ .Values.db.cloudnativepg.clusterName }}-app
+      name: {{ include "keycloak.dbCluster" . }}-app
       key: password
     {{- else }}
     host: {{ .Values.db.host }}

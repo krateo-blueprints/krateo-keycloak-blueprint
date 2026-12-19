@@ -116,6 +116,7 @@
                       "pattern": "^([0-9]+[dwm])?$",
                       "description": "Barman recovery window: days (d), weeks (w) or months (m), e.g. 30d. Empty = keep everything."
                     },
+                    "s3AddressingStyle": {"type": "string", "enum": ["", "auto", "virtual", "path"], "description": "Passed to the plugin's s3AddressingStyle (path for stores that need path-style). Empty = the plugin default."},
                     "s3": {
                       "type": "object",
                       "properties": {
@@ -268,6 +269,76 @@
                   "additionalProperties": false
                 }
               }
+            },
+            "recovery": {
+              "type": "object",
+              "description": "Restore side by side: a second Cluster bootstrapped from the object store (barman-cloud plugin), next to the untouched main Cluster.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "clusterName": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+                  "description": "Name of the recovery Cluster. Required when enabled; must differ from clusterName."
+                },
+                "source": {
+                  "type": "object",
+                  "properties": {
+                    "objectStore": {
+                      "type": "string",
+                      "description": "ObjectStore name in this namespace; empty = this chart's own."
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]*$",
+                      "description": "The source's folder in the store; empty = the main clusterName."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "target": {
+                  "type": "object",
+                  "description": "At most one; none = latest.",
+                  "properties": {
+                    "time": {
+                      "type": "string",
+                      "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]+(Z|[+-][0-9]{2}:?[0-9]{2})?)?$"
+                    },
+                    "lsn": {
+                      "type": "string",
+                      "pattern": "^([0-9A-Fa-f]+/[0-9A-Fa-f]+)?$"
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]*$"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "archive": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]*$"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "serve": {
+              "type": "string",
+              "enum": [
+                "main",
+                "recovery"
+              ],
+              "description": "Which Cluster Keycloak connects to. recovery is refused unless recovery.enabled."
             }
           }
         },
