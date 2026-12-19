@@ -8,6 +8,30 @@ Credentials are Secret references ({name, key}) only. Exactly one kind (s3 or go
 */ -}}
 {{- $cnpg := .Values.db.cloudnativepg | default dict }}
 {{- $os := dig "backup" "objectStore" dict $cnpg }}
+{{- /* on-demand base backups: validated whether or not the store is enabled, so an entry is never silently ignored */ -}}
+{{- $odb := $os.onDemandBackups | default list }}
+{{- if not (kindIs "slice" $odb) }}
+{{- fail "db.cloudnativepg.backup.objectStore.onDemandBackups must be a list of names" }}
+{{- end }}
+{{- if and $odb (not $os.enabled) }}
+{{- fail "db.cloudnativepg.backup.objectStore.onDemandBackups needs db.cloudnativepg.backup.objectStore.enabled (a Backup of method plugin needs the object store)" }}
+{{- end }}
+{{- $odbSeen := dict }}
+{{- range $odb }}
+{{- if not (kindIs "string" .) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entries must be strings, got %v" .) }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entry %q is not a DNS label (lower-case letters, digits and '-', starting and ending with a letter or digit)" .) }}
+{{- end }}
+{{- if gt (len (printf "%s-%s" $.Values.db.cloudnativepg.clusterName .)) 63 }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entry %q: the Backup name %s-%s is longer than 63 characters" . $.Values.db.cloudnativepg.clusterName .) }}
+{{- end }}
+{{- if hasKey $odbSeen . }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups lists %q twice" .) }}
+{{- end }}
+{{- $_ := set $odbSeen . true }}
+{{- end }}
 {{- if and (not $os.enabled) (dig "externalSecret" "enabled" false $os) }}
 {{- fail "db.cloudnativepg.backup.objectStore.externalSecret.enabled needs db.cloudnativepg.backup.objectStore.enabled (the ExternalSecret produces the object store's credential Secret)" }}
 {{- end }}
@@ -206,6 +230,25 @@ spec:
     name: {{ .Values.db.cloudnativepg.clusterName }}
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
+{{- range $odb }}
+---
+# An on-demand base backup, requested once: a Backup is a one-shot request and is kept (helm.sh/resource-policy: keep),
+# so removing the entry from the list never deletes the object. README: "Backups on demand".
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: {{ printf "%s-%s" $.Values.db.cloudnativepg.clusterName . }}
+  labels:
+    {{- include "keycloak.labels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  method: plugin
+  cluster:
+    name: {{ $.Values.db.cloudnativepg.clusterName }}
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+{{- end }}
 {{- if $es.enabled }}
 ---
 apiVersion: external-secrets.io/v1

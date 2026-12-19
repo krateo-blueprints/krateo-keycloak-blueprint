@@ -11,6 +11,15 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — backups: on-demand base backups; enabling on an existing cluster
+
+**keycloak**: `db.cloudnativepg.backup.objectStore.onDemandBackups` (list of names, default empty) renders one kept
+`Backup` (method plugin) per name. Found on a live cluster: enabling the object store on an EXISTING Cluster fires the
+`ScheduledBackup`'s immediate `Backup` before the operator recreates the instance pod with the plugin sidecar, so it fails
+with "requested plugin is not available" and no base backup exists until the next schedule. CloudNativePG has no
+ScheduledBackup field to wait for the plugin; the procedure (enable, wait for ContinuousArchiving, add an entry) is in the
+README and exercised by an e2e-backups arm.
+
 ## 2026-12-12 — 0.5.3: metrics-enabled always rendered for the Krateo image
 
 The chart appended `metrics-enabled: "true"` to `spec.additionalOptions` only on an unoptimized start. With the default
