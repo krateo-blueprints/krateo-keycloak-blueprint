@@ -10,6 +10,8 @@
 #   promotion of the restored Cluster; helm uninstall keeps both Clusters and their PVCs.
 #   finally one arm where the object-store credentials come ONLY through an ExternalSecret (ESO, kubernetes provider),
 #   then hack/e2e/backups-copy.sh: moving the destination on a live cluster and restoring from a copy in another bucket.
+#   and the arm "archiving breaks" (hack/e2e/archiving-alert.sh): the archiving Alerts against the real Alert CRD and a real ClickHouse over
+#   the logs of a healthy, a credential-broken and a restored archiving window.
 # The Keycloak server itself is not started (only the operator's CRDs are applied): the proof is about the database.
 #
 #   hack/e2e/backups.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
@@ -586,6 +588,8 @@ fi
 
 # B1 move the destination on a live cluster, B2 restore from a copy in another bucket (recovery.source.store)
 . "$ROOT/hack/e2e/backups-copy.sh"
+source "$ROOT/hack/e2e/archiving-alert.sh"
+arm_archiving_alert
 
 echo; echo "RESULT fails=$FAILS $(now)"
 exit "$FAILS"

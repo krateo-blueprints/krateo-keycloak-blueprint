@@ -110,6 +110,14 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-object-store-backups.py
 
+      # Opt-in alerts on the WAL archiving (db.cloudnativepg.backup.objectStore.alerts): off is identical to the last release (BASE_TAG),
+      # on renders two scoped Alerts, and the refusals hold. The CRD and the predicates are tested in e2e-backups.
+      - name: Gate the archiving alerts (hack/check-archiving-alert.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-archiving-alert.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail

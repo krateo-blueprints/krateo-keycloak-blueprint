@@ -300,6 +300,57 @@ The same, by hand without values, is a recovery `Cluster` with `bootstrap.recove
 `serverName: <the source's serverName>`, plus `recoveryTarget.targetTime`, and an explicit `spec.imageName` (the source's image, as above); the CI job
 `e2e-backups` does that too and asserts the rows.
 
+### Alerting on archiving
+
+Continuous WAL archiving can stop while the scheduled base backups still succeed: the recovery point is then the last archived
+WAL, not the last base backup, and the gap can grow up to a day without anything failing loudly. With
+`db.cloudnativepg.backup.objectStore.alerts.enabled: true` (off by default; needs `objectStore.enabled`, otherwise the render is
+refused) the chart renders two `Alert` objects (`observability.krateo.io/v1alpha1`, the kind of the platform's alert-provider,
+evaluated by HyperDX as ClickHouse SQL over `otel_logs`), in the release namespace:
+
+| Alert | Fires when | Reads (JSON field `msg`, plugin-barman-cloud v0.16.0 sidecar) |
+| --- | --- | --- |
+| `<clusterName>-wal-archiving-failing` | at least `failureThreshold` (default 6) failed attempts in `interval` (default 15m) | `Failed archiving WAL: PostgreSQL will retry` |
+| `<clusterName>-wal-archiving-stopped` | no WAL file archived in `absenceWindow` (default 15m): `thresholdType: below`, threshold 1 | `Archived WAL file` |
+
+Both are scoped to the release namespace and the Cluster's pods (`k8s.pod.name` matching `^<clusterName>-[0-9]+$`, container logs,
+`telemetry.source = ''`), carry severity High and a runbook (the Cluster's `ContinuousArchiving` condition, `pg_stat_archiver`, the sidecar's
+`Barman cloud WAL archiver exception` line with the store's answer; it says not to delete the pod, the PVC or WAL files). The first
+catches a failure that logs (wrong or rotated credentials, missing bucket, unreachable endpoint); the second catches what logs
+nothing (no sidecar, a Cluster that never archives, lines that never reach the collector). PostgreSQL retries a failing file 3 times
+within seconds and again about a minute later, so the default of 6 means two bursts: a failure that lasts, not one blip.
+
+Prerequisites, none installed by this chart:
+
+- the Alert CRD: install the `alert-provider-crds` chart (tested with 0.2.99) and run the alert-provider and HyperDX (the
+  platform's observability stack) before enabling this; without the CRD the install fails on the unknown kind;
+- container logs of the Cluster's pods in HyperDX (the collector's log collection on), with the `k8s.namespace.name` and `k8s.pod.name`
+  resource attributes the platform's default alerts read.
+
+Keep in mind:
+
+- `absenceWindow` must exceed CloudNativePG's `archive_timeout` (5min; the chart refuses 5m or less). PostgreSQL switches the WAL segment
+  on `archive_timeout` only if there was WAL activity since the last one, so a database nobody writes to can archive nothing for longer
+  than the window. Measured (`hack/e2e/idle-archiving.sh`, workflow `e2e-idle-archiving`, one run on CloudNativePG 1.30.1): a Keycloak server
+  that was left running with no logins archived a WAL file every 5.0 minutes for 45 minutes (9 archives, max and p95 gap 5.0 min), so the
+  15m default is three times the measured gap. The database still received about 36 commits a minute from the idle Keycloak and its WAL advanced
+  by a few hundred bytes a minute, plus a timed checkpoint every 5 minutes; which of them forces each switch was not separated. A database
+  WITHOUT a running Keycloak, or with a different workload, was not measured: raise `absenceWindow` (up to `1d`; the daily base backup
+  ends with a WAL switch) if it can sit fully idle.
+- A planned outage of the store or of the database makes both fire: declare a `MaintenanceWindow` (alert-provider) instead of
+  disabling the alerts.
+- The alerts watch the main Cluster only (`db.cloudnativepg.clusterName`); a recovery Cluster with `recovery.archive.enabled` is not covered.
+- `thresholdType: above` is `value >= threshold` in HyperDX (the Alert CRD's description), so `failureThreshold: 6` means "6 or more".
+
+What the CI proves (`hack/e2e/backups.sh`, arm "archiving breaks") and what it does not. There is no HyperDX or collector in CI.
+Proven: the rendered Alerts are admitted by the real Alert CRD (server-side dry-run, and a mutated one is refused); the Alerts' own
+`spec.where`, read back from the cluster, is run by `clickhouse-local` (24.8.14.39, the version the platform runs; the official release
+asset, pinned by sha512) over the real logs of the archiving pod in three windows: healthy (failure rows 0, success rows >= 1), with the
+destination credential replaced by a wrong value (failure rows >= `failureThreshold`, success rows 0, `ContinuousArchiving` False) and
+restored (success rows >= 1, `failed_count` stops rising, `ContinuousArchiving` True), with scope and literal mutation controls. Not proven:
+that the collector ships these lines with those attributes, and that HyperDX evaluates the Alert; the rows are built from `kubectl logs`.
+`hack/check-archiving-alert.py` gates the render: off is byte-identical to 0.10.0, on renders two scoped Alerts, the refusals hold.
+
 ### Moving the destination of a live cluster
 
 Changing `db.cloudnativepg.backup.objectStore.destinationPath` (and, if needed, the credentials) on a running Cluster is a

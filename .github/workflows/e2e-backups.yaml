@@ -13,6 +13,7 @@ on:
       - "hack/e2e/backups-copy.sh"
       - "hack/e2e/s3tool.py"
       - "hack/e2e/lib.sh"
+      - "hack/e2e/archiving-alert.sh"
       - ".github/workflows/e2e-backups.yaml"
   workflow_dispatch:
 
@@ -23,7 +24,7 @@ jobs:
   e2e-backups:
     name: e2e-backups (${{ matrix.leg }})
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 60
     # One leg per CloudNativePG operator chart (OCI), so one leg's failure does not hide the other's.
     strategy:
       fail-fast: false
@@ -44,7 +45,7 @@ jobs:
           install_only: true
 
       - name: End-to-end (install, archive, backup, PITR, controls)
-        timeout-minutes: 45
+        timeout-minutes: 55
         env:
           OUT: ${{ runner.temp }}/out
           CNPG_CHART_VERSION: ${{ matrix.cnpg_chart }}

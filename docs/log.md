@@ -11,6 +11,16 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-19 — backups: alert when WAL archiving fails or stops
+
+**keycloak**: `db.cloudnativepg.backup.objectStore.alerts` (`enabled` default false, `interval` 15m, `failureThreshold` 6, `absenceWindow` 15m,
+`runbook`) renders two `Alert` objects (`observability.krateo.io/v1alpha1`): `<clusterName>-wal-archiving-failing` counts the plugin
+sidecar's `Failed archiving WAL: PostgreSQL will retry` lines, `<clusterName>-wal-archiving-stopped` fires when no `Archived WAL file`
+line is seen in `absenceWindow` (alert-provider has `thresholdType: below` for a log count; a metric alert has no absence, so logs it is).
+Gap closed: archiving could stop while the base backups still succeeded, silently stretching the real RPO to the last base backup, up to 24 h.
+Off by default, the render is byte-identical to 0.10.0; the CRD is not installed by the chart (`alert-provider-crds`). The predicates were run
+by clickhouse-local over the real logs of a healthy, a credential-broken and a restored archiving window in e2e-backups; HyperDX itself is not in CI.
+Default `absenceWindow` 15m set from a measurement (workflow `e2e-idle-archiving`, run 50536626163, 2026-12-19, CloudNativePG 1.30.1): an idle Keycloak server (no logins, about 36 commits a minute of its own) left for 45 min archived every 5.0 min (9 archives, max and p95 gap 5.0 min, WAL advancing a few hundred bytes a minute plus a timed checkpoint every 5 min); 15m is three times that. A database without a running Keycloak was not measured.
 ## 2026-12-19 — backups: a recovery-only object store (restore from a copy); moving the destination
 
 **keycloak**: `db.cloudnativepg.recovery.source.store` renders a second, recovery-only `ObjectStore`
