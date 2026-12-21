@@ -1,0 +1,35 @@
+name: spike-public-prefix
+
+# SPIKE (not for merge): Keycloak behind a proxy that forwards only /realms/<platform realm>/ and /resources/; kcadm in the pod to set
+# passwords, a headless browser through the proxy, and the hostname.admin experiment. See hack/spike/public-prefix.sh.
+on:
+  push:
+    branches:
+      - "spike/**"
+
+permissions:
+  contents: read
+
+jobs:
+  spike:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Spike
+        env:
+          OUT: ${{ runner.temp }}/out
+        run: hack/spike/public-prefix.sh 2>&1 | tee "${RUNNER_TEMP}/spike.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Keep the logs
+        if: always()
+        run: cp "${RUNNER_TEMP}/spike.log" "${RUNNER_TEMP}/out/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: spike-public-prefix
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          retention-days: 7
