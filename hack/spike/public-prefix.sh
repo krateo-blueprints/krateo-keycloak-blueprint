@@ -5,7 +5,9 @@
 #      neither password on a command line / in history / in logs / left in a file (kcadm prompts for both); then sign in through the proxy.
 #   B  through the proxy with a real headless browser: sign-in page (theme), account page, changing a password there, "Forgot password?",
 #      an emailed set-password link (execute-actions-email); every path the proxy refused.
-#   C  (later) hostname.admin = http://localhost:8080 + port-forward: does the admin console work, with and without the master realm's frontendUrl?
+#   C  (settled by run 3, removed from this script) hostname.admin = http://localhost:8080 + port-forward: the console works only with the master realm's frontendUrl too.
+#   D  another pod on the internal address uses the admin API and execute-actions-email.
+#   A6 delete the temporary admin, get back in with kc.sh bootstrap-admin.
 # Plain Ubuntu 24.04 with Docker (a GitHub Actions ubuntu-24.04 runner). Needs sudo or root for the browser's system libraries.
 #   hack/spike/public-prefix.sh          env: OUT (artifact dir, ./out)
 # Stack: released charts keycloak-operator and keycloak 0.12.0 (the Krateo Keycloak image with the `krateo` theme) + CloudNativePG; a PLAIN realm
@@ -149,10 +151,7 @@ spec:
     resetPasswordAllowed: true
     smtpServer: {host: mailpit.$NS.svc.cluster.local, port: "1025", from: keycloak@example.test, auth: "false", starttls: "false", ssl: "false"}
     users:
-      - {username: alice, email: alice@example.test, firstName: Alice, lastName: Example, enabled: true, emailVerified: true}
-      - {username: bob, email: bob@example.test, firstName: Bob, lastName: Example, enabled: true, emailVerified: true}
-      - {username: dave, email: dave@example.test, firstName: Dave, lastName: Example, enabled: true, emailVerified: true}
-      - {username: carol, email: carol@example.test, firstName: Carol, lastName: Example, enabled: true, emailVerified: true}
+      - {username: erin, email: erin@example.test, firstName: Erin, lastName: Example, enabled: true, emailVerified: true}
 YAML
 waitfor 120 bash -c "kubectl --kubeconfig $KCFG -n $NS get keycloakrealmimport $REALM -o json | jq -e '.status.conditions[]?|select(.type==\"Done\" and .status==\"True\")'" \
   && pass "realm $REALM imported" || { fail "realm import not Done"; kc -n $NS get keycloakrealmimport $REALM -o yaml | tail -30; exit 1; }
@@ -274,7 +273,7 @@ if used < len(answers):
 sys.exit(os.waitstatus_to_exitcode(st))
 PY
 gen() { openssl rand -hex 16 > "$WK/pw/$1"; chmod 600 "$WK/pw/$1"; }
-for u in alice1 alice2 bob1 carol1 dave1 dave2 rec1 rec2; do gen $u; done
+for u in alice1 alice2 bob1 carol1 dave1 dave2 erin1 rec1 rec2; do gen $u; done
 KCADM=/opt/keycloak/bin/kcadm.sh
 ADMIN_USER=$(kc -n $NS get secret keycloak-bootstrap-admin -o jsonpath='{.data.username}' | base64 -d)
 kc -n $NS get secret keycloak-bootstrap-admin -o jsonpath='{.data.password}' | base64 -d > "$WK/pw/admin"; chmod 600 "$WK/pw/admin"
@@ -284,6 +283,15 @@ tty_exec() { # <answer files> -- <command in pod>
   python3 -I "$WK/drive.py" "${a[@]}" -- kubectl --kubeconfig "$KCFG" -n $NS exec -it keycloak-0 -- "$@"
 }
 
+# users of the platform realm created through the ADMIN API (kcadm, admin password prompted): unlike the users of a KeycloakRealmImport
+# (imported WITHOUT the realm's default roles) they get default-roles-$REALM, hence the account audience in their tokens. erin stays the imported control.
+step "users through the admin API (alice, bob, carol, dave); erin is the imported control"
+tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user "$ADMIN_USER" --config /tmp/kcadm.config > /dev/null 2>&1 || { fail "kcadm credentials to create users"; exit 1; }
+for u in alice bob carol dave; do
+  ex $KCADM create users -r $REALM -s username=$u -s email=$u@example.test -s firstName=${u^} -s lastName=Example -s enabled=true -s emailVerified=true --config /tmp/kcadm.config >/dev/null 2>&1 \
+    && pass "user $u created through the admin API" || fail "could not create user $u"
+done
+ex sh -c 'rm -f /tmp/kcadm.config'
 # ------------------------------------------------------------------------------------------------ A
 step "A: kcadm.sh inside the pod"
 { echo "--- pod facts"; ex sh -c 'id; echo "HOME=$HOME"; ls -ld "$HOME" /tmp /opt/keycloak 2>&1; echo "--- mounts of the root file system"; grep " / " /proc/mounts; (touch /rootfs-probe && echo "root fs writable" && rm -f /rootfs-probe) 2>&1; (touch "$HOME/.probe" && echo "HOME writable" && rm -f "$HOME/.probe") 2>&1; (touch /tmp/.probe && echo "/tmp writable" && rm -f /tmp/.probe) 2>&1; echo "--- shells"; command -v bash sh'; } 2>&1 | tee "$OUT/a-pod-facts.txt"
@@ -307,6 +315,8 @@ fi
 echo "--- the TEMPORARY variant: dave must change the password at the first sign-in (prompted)"
 tty_exec "$WK/pw/dave1" -- $KCADM set-password -r $REALM --username dave --temporary $CFG > "$OUT/a-setpassword-temporary.txt" 2>"$OUT/a-setpassword-temporary.err" \
   && pass "A2t set-password --temporary (one prompt)" || { fail "A2t set-password --temporary"; sed 's/\r$//' "$OUT/a-setpassword-temporary.txt"; cat "$OUT/a-setpassword-temporary.err"; }
+echo "--- the control user (imported, no default roles): a password for erin"
+tty_exec "$WK/pw/erin1" -- $KCADM set-password -r $REALM --username erin $CFG > /dev/null 2>&1 && pass "erin password set" || fail "erin password"
 echo "--- remove the config"
 FILES=$(ex sh -c 'ls "$HOME/.keycloak/kcadm.config" /tmp/kcadm.config 2>/dev/null' | tr '\n' ' ')
 echo "config files present: $FILES"
@@ -355,7 +365,7 @@ import json, os, re, sys, time, urllib.request, urllib.parse
 from playwright.sync_api import sync_playwright
 HOST, PUBLIC, REALM, PF, OUT, PWD = (os.environ[k] for k in ("PUBLIC_HOST", "PUBLIC", "REALM", "PF", "OUT", "PWDIR"))
 pw = lambda n: open(f"{PWD}/{n}").read().strip()
-results = []; seen = {}; consoleerrs = []; failed = []
+results = []; seen = {}; consoleerrs = []; failed = []; posts = []
 def check(name, ok, detail=""):
     results.append((name, bool(ok))); print(("PASS  " if ok else "FAIL  ") + name + (f" ({detail})" if detail else "")); sys.stdout.flush()
 def mails(to):
@@ -382,7 +392,16 @@ def fill_new(page, new):
         page.locator("input[type=password]").first.fill(new)
     for sel in ("input[name=password-confirm]", "input#password-confirm"):
         if page.locator(sel).count(): page.fill(sel, new); break
-    page.keyboard.press("Enter")
+    btn = page.get_by_role("button", name=re.compile(r"set password|submit|save|continue|update", re.I))
+    if btn.count(): btn.first.click()
+    else: page.keyboard.press("Enter")
+def after(page, label):
+    """what the page says after a submit: screenshot, error texts, the status of the POSTs"""
+    page.wait_for_load_state("networkidle"); time.sleep(3)
+    page.screenshot(path=f"{OUT}/{label}.png")
+    errs = [t.strip()[:160] for t in page.locator("[class*=error], [class*=danger], [role=alert], #input-error, .kc-feedback-text, .pf-m-danger").all_inner_texts() if t.strip()]
+    print(f"   [{label}] url={page.url.split('?')[0]} posts={posts[-3:]} errors={errs[:3]}"); sys.stdout.flush()
+    return errs
 def login(page, user, password):
     page.wait_for_selector("input[name=username], input#username, input[type=text]", timeout=30000)
     page.locator("input[name=username], input#username, input[type=text]").first.fill(user)
@@ -395,6 +414,7 @@ with sync_playwright() as p:
         def rec(r):
             u = urllib.parse.urlparse(r.url)
             if u.hostname == HOST: seen[(u.path, r.status)] = seen.get((u.path, r.status), 0) + 1
+            if u.hostname == HOST and r.request.method == "POST": posts.append((u.path, r.status))
         c.on("response", rec)
         c.on("requestfailed", lambda r: failed.append((r.url[:120], r.failure)))
         return c
@@ -415,8 +435,7 @@ with sync_playwright() as p:
     if page.locator("input[type=password]").count():
         if page.locator("input[name=password]").count() and page.locator("input[name=password-new]").count():
             page.fill("input[name=password]", pw("alice1"))
-        fill_new(page, pw("alice2")); page.wait_for_load_state("networkidle"); time.sleep(3)
-    page.screenshot(path=f"{OUT}/b3-after-update.png")
+        fill_new(page, pw("alice2")); after(page, "b3-after-update")
     c.close()
     c = ctx(); page = c.new_page()
     page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "alice", pw("alice2")); page.wait_for_load_state("networkidle"); time.sleep(2)
@@ -424,7 +443,16 @@ with sync_playwright() as p:
     c.close()
     c = ctx(); page = c.new_page()
     page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "alice", pw("alice1")); page.wait_for_load_state("networkidle"); time.sleep(2)
-    check("B3 control: the OLD password no longer signs in", "login-actions" in page.url or f"/realms/{REALM}/account" not in page.url)
+    bodytxt = page.inner_text("body")
+    check("B3 control: the OLD password is refused by the login page with its own error message", re.search(r"(?i)invalid (username|password)|incorrect|wrong", bodytxt) is not None and page.locator("input[type=password]").count() > 0, page.url.split("?")[0])
+    page.screenshot(path=f"{OUT}/b3-old-password.png")
+    c.close()
+    # control: an IMPORTED user (no default roles, so no "account" audience in the token): the account page fails with a 401
+    c = ctx(); page = c.new_page()
+    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "erin", pw("erin1")); page.wait_for_load_state("networkidle"); time.sleep(3)
+    page.screenshot(path=f"{OUT}/b2-control-erin.png")
+    st = sorted({s for (u, s) in seen if u.startswith(f"/realms/{REALM}/account") and s in (401, 403)})
+    check("B2 control: the imported user (no default roles) gets the account error, with a 401/403 from /realms/%s/account" % REALM, re.search(r"(?i)something went wrong", page.inner_text("body")) is not None and bool(st), f"statuses {st}")
     c.close()
     # A2t: dave, whose password was set with --temporary, is forced to change it at the first sign-in; the change works through the proxy
     c = ctx(); page = c.new_page()
@@ -433,7 +461,7 @@ with sync_playwright() as p:
     forced = page.locator("input[name=password-new], input#password-new").count() > 0
     check("A2t the temporary password sends dave to the Update password page at the first sign-in", forced, page.url.split("?")[0])
     if forced:
-        fill_new(page, pw("dave2")); page.wait_for_load_state("networkidle"); time.sleep(3)
+        fill_new(page, pw("dave2")); after(page, "a2t-after-update")
         check("A2t after the change dave lands in the account page", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
     c.close(); c = ctx(); page = c.new_page()
     page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "dave", pw("dave2")); page.wait_for_load_state("networkidle"); time.sleep(2)
@@ -450,7 +478,7 @@ with sync_playwright() as p:
     if l:
         page.goto(l, wait_until="networkidle"); page.screenshot(path=f"{OUT}/b4-link.png")
         if page.locator("input[type=password]").count():
-            fill_new(page, pw("bob1")); page.wait_for_load_state("networkidle"); time.sleep(3)
+            fill_new(page, pw("bob1")); after(page, "b4-after-set")
         c.close(); c = ctx(); page = c.new_page()
         page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "bob", pw("bob1")); page.wait_for_load_state("networkidle"); time.sleep(2)
         check("B4 bob signs in with the password set through the mailed link", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
@@ -462,7 +490,7 @@ with sync_playwright() as p:
     if l:
         page.goto(l, wait_until="networkidle"); page.screenshot(path=f"{OUT}/b5-link.png")
         if page.locator("input[type=password]").count():
-            fill_new(page, pw("carol1")); page.wait_for_load_state("networkidle"); time.sleep(3)
+            fill_new(page, pw("carol1")); after(page, "b5-after-set")
         c.close(); c = ctx(); page = c.new_page()
         page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "carol", pw("carol1")); page.wait_for_load_state("networkidle"); time.sleep(2)
         check("B5 carol signs in with the password set through the emailed link", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
@@ -538,64 +566,6 @@ kc -n $NS exec -i internal-client -- env PUBLIC=$PUBLIC REALM=$REALM python - < 
 echo "--- the same calls from outside, through the proxy (must be refused)"
 for pth in /realms/master/protocol/openid-connect/token /admin/realms/$REALM/users; do echo "outside $pth -> $(code $PUBLIC$pth)"; done
 
-# ------------------------------------------------------------------------------------------------ C
-step "C: hostname.admin = http://localhost:8080, port-forward, admin console"
-ISS1=$(cu $PUBLIC/realms/$REALM/.well-known/openid-configuration | jq -r .issuer)
-kc -n $NS get keycloak keycloak -o json | jq -c '{ready: (.status.conditions[]?|select(.type=="Ready")|.status), spec_hostname: .spec.hostname}' | sed 's/^/before: /'
-UID0=$(kc -n $NS get pod keycloak-0 -o jsonpath='{.metadata.uid}')
-kc -n $NS patch keycloak keycloak --type merge -p '{"spec":{"hostname":{"admin":"http://localhost:8080"}}}' >/dev/null && pass "C1 Keycloak patched: spec.hostname.admin=http://localhost:8080"
-for _ in $(seq 1 60); do [ "$(kc -n $NS get pod keycloak-0 -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$UID0" ] && break; sleep 5; done
-waitfor 120 kc -n $NS wait --for=condition=Ready pod/keycloak-0 --timeout=5s; waitfor 60 kc -n $NS wait --for=condition=Ready keycloak/keycloak --timeout=5s \
-  && pass "C2 pod rolled and the Keycloak CR is Ready again" || fail "C2 not Ready after the patch"
-kc -n $NS get keycloak keycloak -o json | jq -c '{ready: (.status.conditions[]?|select(.type=="Ready")|.status), rollingUpdate: (.status.conditions[]?|select(.type=="RollingUpdate")|.status), spec_hostname: .spec.hostname}' | sed 's/^/after: /'
-kc -n $NS exec keycloak-0 -- sh -c 'env | grep -i "^KC_HOSTNAME" | sed "s/=.*//"' | sed 's/^/pod env (names only): /'
-ISS2=$(cu $PUBLIC/realms/$REALM/.well-known/openid-configuration | jq -r .issuer)
-[ "$ISS1" = "$ISS2" ] && pass "C3 the platform realm issuer did not change ($ISS2)" || fail "C3 issuer changed: $ISS1 -> $ISS2"
-( while true; do kc -n $NS port-forward svc/keycloak-service 8080:8080 >/dev/null 2>&1; sleep 1; done ) & BG_PIDS+=($!)
-sleep 6
-export CPHASE=1
-cat > "$WK/c.py" <<'PY'
-import os, re, sys, time
-from playwright.sync_api import sync_playwright
-OUT, PWD, HOST, PF, label = os.environ["OUT"], os.environ["PWDIR"], os.environ["PUBLIC_HOST"], os.environ["PF"], sys.argv[1]
-adm = open(f"{PWD}/admin").read().strip(); user = os.environ["ADMIN_USER"]
-with sync_playwright() as p:
-    b = p.chromium.launch(args=[f"--host-resolver-rules=MAP {HOST} 127.0.0.1:{PF}"])
-    c = b.new_context(ignore_https_errors=True); page = c.new_page()
-    hops = []
-    page.on("framenavigated", lambda f: hops.append(f.url.split("?")[0]) if f == page.main_frame else None)
-    page.goto("http://localhost:8080/admin/master/console/", wait_until="networkidle")
-    time.sleep(2)
-    print(f"[{label}] after opening the console, the browser is at: {page.url.split('?')[0]}")
-    ok = False
-    if "localhost:8080" in page.url and page.locator("input[type=password]").count():
-        page.locator("input[name=username], input#username, input[type=text]").first.fill(user)
-        page.locator("input[type=password]").first.fill(adm); page.keyboard.press("Enter")
-        page.wait_for_load_state("networkidle"); time.sleep(5)
-        body = page.inner_text("body")
-        ok = "localhost:8080" in page.url and re.search(r"(?i)realm|clients|users|master", body) is not None and not page.locator("input[type=password]").count()
-        print(f"[{label}] after signing in: {page.url.split('?')[0]}")
-    page.screenshot(path=f"{OUT}/c-{label}.png")
-    print(f"[{label}] navigation hops: " + " -> ".join(dict.fromkeys(hops)))
-    print(f"[{label}] RESULT console usable at http://localhost:8080: {ok}")
-    b.close()
-PY
-export ADMIN_USER
-step "C4: console with only hostname.admin"
-"$WK/venv/bin/python" -I "$WK/c.py" only-admin-hostname 2>&1 | tee "$OUT/c-1.txt"
-echo "--- master realm frontendUrl = http://localhost:8080 (kcadm, prompted)"
-tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user "$ADMIN_USER" $ADMIN_CFG > /dev/null 2>&1 \
-  && ex $KCADM update realms/master -s attributes.frontendUrl=http://localhost:8080 $ADMIN_CFG > "$OUT/c-frontend.txt" 2>&1 && pass "C5 master realm frontendUrl set" || { fail "C5 could not set the master frontendUrl"; cat "$OUT/c-frontend.txt"; }
-ex sh -c 'rm -f /tmp/kcadm.config'
-step "C6: console with hostname.admin and the master frontendUrl"
-"$WK/venv/bin/python" -I "$WK/c.py" with-frontendurl 2>&1 | tee "$OUT/c-2.txt"
-ISS3=$(cu $PUBLIC/realms/$REALM/.well-known/openid-configuration | jq -r .issuer)
-[ "$ISS1" = "$ISS3" ] && pass "C7 the platform realm issuer is still $ISS3" || fail "C7 issuer changed: $ISS1 -> $ISS3"
-kc -n $NS get keycloak keycloak -o json | jq -c '{ready: (.status.conditions[]?|select(.type=="Ready")|.status), spec_hostname: .spec.hostname}' | sed 's/^/final: /'
-kc -n $NS get pod keycloak-0 -o json | jq -r '"restarts: \(.status.containerStatuses[0].restartCount)"'
-curl -s http://localhost:8080/realms/master/.well-known/openid-configuration | jq -r '"master issuer via localhost: "+.issuer'
-cu -o /dev/null -w 'discovery of the platform realm through the proxy after C: %{http_code}\n' $PUBLIC/realms/$REALM/.well-known/openid-configuration
-
 # ------------------------------------------------------------------------------------------------ A6: the temporary admin is gone; the way back in
 step "A6: delete the temporary admin, then get back in with kc.sh bootstrap-admin"
 tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user "$ADMIN_USER" $ADMIN_CFG > /dev/null 2>&1 || fail "A6 admin login before deleting"
@@ -610,11 +580,11 @@ ex /opt/keycloak/bin/kc.sh bootstrap-admin user --help 2>&1 | head -40 | tee "$O
 P0=$(kc -n $NS get pod keycloak-0 -o jsonpath='{.metadata.uid}/{.status.containerStatuses[0].restartCount}')
 echo "--- (prompt variant) kc.sh bootstrap-admin user --username recovery-admin   [password + confirmation prompted]"
 t0=$(date +%s)
-tty_exec "$WK/pw/rec1" "$WK/pw/rec1" -- /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin > "$OUT/a6-bootstrap1.txt" 2>"$OUT/a6-bootstrap1.err"; RCB=$?
-echo "rc=$RCB, $(( $(date +%s) - t0 ))s"; sed 's/\r$//' "$OUT/a6-bootstrap1.txt" | tail -15; tail -5 "$OUT/a6-bootstrap1.err"
+tty_exec "$WK/pw/rec1" "$WK/pw/rec1" -- env KC_HTTP_MANAGEMENT_PORT=9001 KC_LOG_CONSOLE_COLOR=false /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin > "$OUT/a6-bootstrap1.txt" 2>"$OUT/a6-bootstrap1.err"; RCB=$?
+echo "rc=$RCB, $(( $(date +%s) - t0 ))s"; sed 's/\r$//' "$OUT/a6-bootstrap1.txt" | sed -E "s/\x1b\[[0-9;]*m//g" | tail -12 | cut -c1-220; tail -3 "$OUT/a6-bootstrap1.err"
 if [ $RCB != 0 ]; then
   note "A6 retry with --optimized"
-  tty_exec "$WK/pw/rec1" "$WK/pw/rec1" -- /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin --optimized > "$OUT/a6-bootstrap1b.txt" 2>"$OUT/a6-bootstrap1b.err"; RCB=$?
+  tty_exec "$WK/pw/rec1" "$WK/pw/rec1" -- env KC_HTTP_MANAGEMENT_PORT=9001 KC_LOG_CONSOLE_COLOR=false /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin --optimized > "$OUT/a6-bootstrap1b.txt" 2>"$OUT/a6-bootstrap1b.err"; RCB=$?
   echo "rc=$RCB"; sed 's/\r$//' "$OUT/a6-bootstrap1b.txt" | tail -15; tail -5 "$OUT/a6-bootstrap1b.err"
 fi
 [ $RCB = 0 ] && pass "A6 kc.sh bootstrap-admin user ran in the pod while the server was running" || fail "A6 bootstrap-admin failed (rc=$RCB)"
@@ -624,7 +594,7 @@ tty_exec "$WK/pw/rec1" -- $KCADM config credentials --server http://localhost:80
   && pass "A6 the running server accepts the new admin at once (no restart)" || { fail "A6 the new admin does not sign in"; sed 's/\r$//' "$OUT/a6-login-rec.txt" | tail -5; }
 echo "--- (environment variable variant) the variable is read INSIDE the pod; names only:"
 ex sh -c 'env | grep "^KC_BOOTSTRAP" | sed "s/=.*//"'
-tty_exec -- /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin2 --password:env KC_BOOTSTRAP_ADMIN_PASSWORD --no-prompt > "$OUT/a6-bootstrap2.txt" 2>"$OUT/a6-bootstrap2.err"; RCE=$?
+tty_exec -- env KC_HTTP_MANAGEMENT_PORT=9001 KC_LOG_CONSOLE_COLOR=false /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin2 --password:env KC_BOOTSTRAP_ADMIN_PASSWORD --no-prompt > "$OUT/a6-bootstrap2.txt" 2>"$OUT/a6-bootstrap2.err"; RCE=$?
 echo "rc=$RCE"; sed 's/\r$//' "$OUT/a6-bootstrap2.txt" | tail -8; tail -5 "$OUT/a6-bootstrap2.err"
 [ $RCE = 0 ] && pass "A6 --password:env VAR works (the variable stays in the pod)" || fail "A6 the env variant failed (rc=$RCE)"
 tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user recovery-admin2 $ADMIN_CFG > /dev/null 2>&1 \
