@@ -83,16 +83,19 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- $s3 := $os.s3 | default dict }}
 {{- $g := $os.google | default dict }}
 {{- /* gkeEnvironment (GKE Workload Identity through the node metadata server) was removed: an ambient credential tied to one
-     provider. Any value, true or false, is refused rather than silently ignored. */ -}}
-{{- if hasKey $g "gkeEnvironment" }}
+     provider. false (the default of earlier releases) is inert and still accepted, so an upgrade carrying old values keeps
+     working; anything else is refused rather than silently ignored. */ -}}
+{{- if kindIs "map" $g }}
+{{- if and (hasKey $g "gkeEnvironment") (ne (toString (get $g "gkeEnvironment")) "false") }}
 {{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.google.gkeEnvironment was removed: the chart does not rely on ambient credentials (a cloud metadata server or node identity). Use s3 credentials or google.applicationCredentials (a key Secret) instead") }}
+{{- end }}
 {{- end }}
 {{- range $label, $m := dict "s3" $s3 "google" $g }}
 {{- if not (kindIs "map" $m) }}
 {{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.%s must be an object of Secret references; a literal value is not accepted") $label) }}
 {{- end }}
 {{- range $k, $v := $m }}
-{{- if not (kindIs "map" $v) }}
+{{- if and (not (kindIs "map" $v)) (not (and (eq $label "google") (eq $k "gkeEnvironment"))) }}
 {{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.%s.%s must be a Secret reference {name, key}; a literal value is not accepted") $label $k) }}
 {{- end }}
 {{- end }}

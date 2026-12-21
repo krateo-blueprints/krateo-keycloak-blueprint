@@ -289,6 +289,10 @@
                             }
                           },
                           "additionalProperties": false
+                        },
+                        "gkeEnvironment": {
+                          "type": "boolean",
+                          "description": "Removed: ambient credentials are not supported. false (the old default) is accepted and does nothing; true is refused."
                         }
                       },
                       "additionalProperties": false
@@ -636,6 +640,10 @@
                                   }
                                 },
                                 "additionalProperties": false
+                              },
+                              "gkeEnvironment": {
+                                "type": "boolean",
+                                "description": "Removed: ambient credentials are not supported. false (the old default) is accepted and does nothing; true is refused."
                               }
                             },
                             "additionalProperties": false

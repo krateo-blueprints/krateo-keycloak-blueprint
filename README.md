@@ -104,8 +104,9 @@ offline `helm template` pass `--api-versions barmancloud.cnpg.io/v1/ObjectStore`
 **references** only (`{name, key}`); the schema has no field for a literal value. Exactly one kind: `s3`
 (`accessKeyId` + `secretAccessKey`, optional `region`) or `google` (`applicationCredentials`, a key Secret). The chart does not
 rely on ambient credentials (a cloud metadata server or node identity): `google.gkeEnvironment` was removed from
-`objectStore` and from `recovery.source.store`, and setting it, true or false, is refused (breaking for anyone who set it:
-switch to `google.applicationCredentials` or to s3 credentials). Azure is not offered: its credential model has five alternatives and does not map onto the
+`objectStore` and from `recovery.source.store`, and setting it to `true` is refused (breaking for anyone who set it to true:
+switch to `google.applicationCredentials` or to s3 credentials). `false`, the default of earlier releases, is inert and
+still accepted, so an upgrade that carries old values is unaffected. Azure is not offered: its credential model has five alternatives and does not map onto the
 same shape, so use the plugin's own `ObjectStore` for it.
 
 ```yaml
