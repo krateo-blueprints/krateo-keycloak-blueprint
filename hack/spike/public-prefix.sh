@@ -402,6 +402,23 @@ def after(page, label):
     errs = [t.strip()[:160] for t in page.locator("[class*=error], [class*=danger], [role=alert], #input-error, .kc-feedback-text, .pf-m-danger").all_inner_texts() if t.strip()]
     print(f"   [{label}] url={page.url.split('?')[0]} posts={posts[-3:]} errors={errs[:3]}"); sys.stdout.flush()
     return errs
+def on_account(page, timeout=30000):
+    """True once the browser is really on the account page (waits for the URL, not for network idleness)"""
+    try:
+        page.wait_for_url(lambda u: f"/realms/{REALM}/account" in u and "login-actions" not in u and "/protocol/" not in u, timeout=timeout)
+        return True
+    except Exception:
+        return False
+def open_link(page, url, label):
+    """open an emailed link; an interstitial ('Click here to proceed') is clicked through; returns once the password form shows"""
+    page.goto(url, wait_until="networkidle"); page.screenshot(path=f"{OUT}/{label}-1-opened.png")
+    if not page.locator("input[type=password]").count():
+        nxt = page.get_by_role("link", name=re.compile(r"proceed|continue|click here", re.I))
+        if not nxt.count(): nxt = page.get_by_role("button", name=re.compile(r"proceed|continue|click here", re.I))
+        print(f"   [{label}] interstitial page: {page.inner_text('body')[:120]!r}; proceed link/button found: {nxt.count() > 0}")
+        if nxt.count(): nxt.first.click(); page.wait_for_load_state("networkidle")
+        page.screenshot(path=f"{OUT}/{label}-2-after-proceed.png")
+    return page.locator("input[type=password]").count() > 0
 def login(page, user, password):
     page.wait_for_selector("input[name=username], input#username, input[type=text]", timeout=30000)
     page.locator("input[name=username], input#username, input[type=text]").first.fill(user)
@@ -424,9 +441,9 @@ with sync_playwright() as p:
     page.screenshot(path=f"{OUT}/b1-login.png")
     themed = any("/login/krateo/" in u for (u, s) in seen) or any("krateo" in u for (u, s) in seen)
     check("B1 the sign-in page loads from the public prefix and uses the krateo theme", "/realms/" in page.url and themed, page.url.split("?")[0])
-    login(page, "alice", pw("alice1")); page.wait_for_load_state("networkidle"); time.sleep(3)
+    login(page, "alice", pw("alice1")); ok5 = on_account(page); page.wait_for_load_state("networkidle"); time.sleep(3)
     page.screenshot(path=f"{OUT}/b2-account.png")
-    check("A5 alice signs in through the proxy with the password set by kcadm", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
+    check("A5 alice signs in through the proxy with the password set by kcadm", ok5, page.url.split("?")[0])
     body = page.inner_text("body")
     check("B2 the account page rendered (Personal info / alice)", re.search(r"(?i)personal info|alice", body) is not None)
     # B3 change the password on the account side (the in-product Update password action of the account console)
@@ -438,13 +455,16 @@ with sync_playwright() as p:
         fill_new(page, pw("alice2")); after(page, "b3-after-update")
     c.close()
     c = ctx(); page = c.new_page()
-    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "alice", pw("alice2")); page.wait_for_load_state("networkidle"); time.sleep(2)
-    check("B3 after changing it on the account side, the NEW password signs in", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
+    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "alice", pw("alice2"))
+    new_ok = on_account(page)
+    check("B3 after changing it on the account side, the NEW password signs in", new_ok, page.url.split("?")[0])
     c.close()
     c = ctx(); page = c.new_page()
-    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "alice", pw("alice1")); page.wait_for_load_state("networkidle"); time.sleep(2)
+    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "alice", pw("alice1"))
+    old_ok = on_account(page, timeout=8000); time.sleep(1)
     bodytxt = page.inner_text("body")
-    check("B3 control: the OLD password is refused by the login page with its own error message", re.search(r"(?i)invalid (username|password)|incorrect|wrong", bodytxt) is not None and page.locator("input[type=password]").count() > 0, page.url.split("?")[0])
+    check("B3 control: the OLD password is refused by the login page with its own error message (and the browser never reaches the account page)",
+          (not old_ok) and re.search(r"(?i)invalid (username|password)|incorrect|wrong", bodytxt) is not None and page.locator("input[type=password]").count() > 0 and new_ok, page.url.split("?")[0])
     page.screenshot(path=f"{OUT}/b3-old-password.png")
     c.close()
     # control: an IMPORTED user (no default roles, so no "account" audience in the token): the account page fails with a 401
@@ -456,16 +476,16 @@ with sync_playwright() as p:
     c.close()
     # A2t: dave, whose password was set with --temporary, is forced to change it at the first sign-in; the change works through the proxy
     c = ctx(); page = c.new_page()
-    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "dave", pw("dave1")); page.wait_for_load_state("networkidle"); time.sleep(2)
+    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "dave", pw("dave1")); page.wait_for_load_state("networkidle"); time.sleep(1)
     page.screenshot(path=f"{OUT}/a2t-forced-update.png")
     forced = page.locator("input[name=password-new], input#password-new").count() > 0
     check("A2t the temporary password sends dave to the Update password page at the first sign-in", forced, page.url.split("?")[0])
     if forced:
         fill_new(page, pw("dave2")); after(page, "a2t-after-update")
-        check("A2t after the change dave lands in the account page", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
+        check("A2t after the change dave lands in the account page", on_account(page), page.url.split("?")[0])
     c.close(); c = ctx(); page = c.new_page()
-    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "dave", pw("dave2")); page.wait_for_load_state("networkidle"); time.sleep(2)
-    check("A2t dave signs in with the new password and is not asked again", f"/realms/{REALM}/account" in page.url and page.locator("input[name=password-new]").count() == 0, page.url.split("?")[0])
+    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "dave", pw("dave2"))
+    check("A2t dave signs in with the new password and is not asked again", on_account(page) and page.locator("input[name=password-new]").count() == 0, page.url.split("?")[0])
     c.close()
     # B4 Forgot password? (bob)
     c = ctx(); page = c.new_page()
@@ -476,24 +496,26 @@ with sync_playwright() as p:
     l = link_of("bob@example.test")
     check("B4 the Forgot password? mail arrived with a link on the public host", l is not None and l.startswith(PUBLIC + "/realms/" + REALM + "/"), (l or "none").split("?")[0])
     if l:
-        page.goto(l, wait_until="networkidle"); page.screenshot(path=f"{OUT}/b4-link.png")
-        if page.locator("input[type=password]").count():
+        form = open_link(page, l, "b4")
+        check("B4 the mailed link leads to the set-password form", form)
+        if form:
             fill_new(page, pw("bob1")); after(page, "b4-after-set")
         c.close(); c = ctx(); page = c.new_page()
-        page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "bob", pw("bob1")); page.wait_for_load_state("networkidle"); time.sleep(2)
-        check("B4 bob signs in with the password set through the mailed link", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
+        page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "bob", pw("bob1"))
+        check("B4 bob signs in with the password set through the mailed link", on_account(page), page.url.split("?")[0])
     c.close()
     # B5 the emailed set-password link of execute-actions-email (carol)
     c = ctx(); page = c.new_page()
     l = link_of("carol@example.test")
     check("B5 the execute-actions-email mail arrived with a link on the public host", l is not None and l.startswith(PUBLIC + "/realms/" + REALM + "/"), (l or "none").split("?")[0])
     if l:
-        page.goto(l, wait_until="networkidle"); page.screenshot(path=f"{OUT}/b5-link.png")
-        if page.locator("input[type=password]").count():
+        form = open_link(page, l, "b5")
+        check("B5 the emailed link (through its confirmation page) leads to the set-password form", form)
+        if form:
             fill_new(page, pw("carol1")); after(page, "b5-after-set")
         c.close(); c = ctx(); page = c.new_page()
-        page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "carol", pw("carol1")); page.wait_for_load_state("networkidle"); time.sleep(2)
-        check("B5 carol signs in with the password set through the emailed link", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
+        page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "carol", pw("carol1"))
+        check("B5 carol signs in with the password set through the emailed link", on_account(page), page.url.split("?")[0])
     c.close(); b.close()
 json.dump({"paths": [[p, s, n] for (p, s), n in sorted(seen.items())], "console_errors": consoleerrs[:20], "request_failed": failed[:20]}, open(f"{OUT}/b-paths.json", "w"), indent=1)
 print("RESULT", sum(1 for _, o in results if not o), "failed")
@@ -502,6 +524,8 @@ PY
 [ ${PIPESTATUS[0]} = 0 ] || FAILS=$((FAILS+1))
 echo "--- paths the browser saw on the public host (path, status, count)"; jq -r '.paths[]|"\(.[1]) \(.[2])x \(.[0])"' "$OUT/b-paths.json" | sed 's#/resources/[^/]*/#/resources/<hash>/#' | sort | uniq -c | sort -rn | head -60
 echo "--- console errors / failed requests"; jq -c '{console_errors, request_failed}' "$OUT/b-paths.json"
+echo "--- second witness: the sign-in related requests as the PROXY saw them, in order (method status path)"
+kc -n $NS logs deploy/proxy | grep -E "login-actions|openid-connect/(token|auth)|account" | awk '{print $2,$3,$4,$5}' | sed 's/refused=0 //' | grep -vE "/resources/" | head -120 | tee "$OUT/b-proxy-sequence.txt" | awk '{print "  "$0}' | head -120
 echo "--- paths the proxy REFUSED (404 from the catch-all), with counts"
 kc -n $NS logs deploy/proxy | grep "refused=1" | awk '{print $3,$4,$5}' | sed 's#^status=##' | sort | uniq -c | sort -rn | tee "$OUT/b-refused.txt"
 [ -s "$OUT/b-refused.txt" ] || echo "(none refused during phase B)"
