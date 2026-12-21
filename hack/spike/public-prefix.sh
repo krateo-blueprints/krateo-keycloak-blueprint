@@ -478,6 +478,66 @@ echo "--- paths the proxy REFUSED (404 from the catch-all), with counts"
 kc -n $NS logs deploy/proxy | grep "refused=1" | awk '{print $3,$4,$5}' | sed 's#^status=##' | sort | uniq -c | sort -rn | tee "$OUT/b-refused.txt"
 [ -s "$OUT/b-refused.txt" ] || echo "(none refused during phase B)"
 
+# ------------------------------------------------------------------------------------------------ D
+step "D: another pod uses the INTERNAL address (chart defaults: no hostname-backchannel-dynamic) while /admin and master are closed outside"
+kc -n $NS apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: internal-client}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: py
+      image: python:3.12-alpine
+      command: [sleep, "3600"]
+      env:
+        - {name: CLIENT_ID, valueFrom: {secretKeyRef: {name: keycloak-bootstrap-service, key: client-id}}}
+        - {name: CLIENT_SECRET, valueFrom: {secretKeyRef: {name: keycloak-bootstrap-service, key: client-secret}}}
+YAML
+waitfor 60 kc -n $NS wait --for=condition=Ready pod/internal-client --timeout=5s && pass "D pod internal-client running" || { fail "D pod not Ready"; }
+cat > "$WK/d.py" <<'PY'
+import base64, json, os, re, socket, sys, time, urllib.parse, urllib.request
+INT = "http://keycloak-service.krateo-system.svc.cluster.local:8080"
+PUBLIC, REALM = os.environ["PUBLIC"], os.environ["REALM"]
+def call(method, url, data=None, headers=None):
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    try:
+        r = urllib.request.urlopen(req, timeout=30); return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+print("pod address:", socket.gethostbyname(socket.gethostname()))
+code, body = call("POST", INT + "/realms/master/protocol/openid-connect/token", urllib.parse.urlencode(
+    {"grant_type": "client_credentials", "client_id": os.environ["CLIENT_ID"], "client_secret": os.environ["CLIENT_SECRET"]}).encode(),
+    {"Content-Type": "application/x-www-form-urlencoded"})
+print("1. token in the master realm (client credentials):", code)
+tok = json.loads(body).get("access_token") if code == 200 else None
+if not tok: sys.exit(1)
+pl = json.loads(base64.urlsafe_b64decode(tok.split(".")[1] + "=="))
+print("   token iss claim:", pl.get("iss"), "| azp:", pl.get("azp"))
+H = {"Authorization": "Bearer " + tok}
+code, body = call("GET", f"{INT}/admin/realms/{REALM}/users", None, H)
+print(f"1. GET /admin/realms/{REALM}/users:", code, "| users:", len(json.loads(body)) if code == 200 else "-")
+uid = next(u["id"] for u in json.loads(body) if u["username"] == "alice")
+before = {m["ID"] for m in json.load(urllib.request.urlopen("http://mailpit.krateo-system.svc.cluster.local:8025/api/v1/messages"))["messages"]}
+code, _ = call("PUT", f"{INT}/admin/realms/{REALM}/users/{uid}/execute-actions-email?" + urllib.parse.urlencode(
+    {"client_id": "account-console", "redirect_uri": PUBLIC + "/realms/" + REALM + "/account/"}), json.dumps(["UPDATE_PASSWORD"]).encode(), {**H, "Content-Type": "application/json"})
+print("2. PUT execute-actions-email (alice):", code)
+for _ in range(30):
+    ms = json.load(urllib.request.urlopen("http://mailpit.krateo-system.svc.cluster.local:8025/api/v1/messages"))["messages"]
+    new = [m for m in ms if m["ID"] not in before and any(t["Address"] == "alice@example.test" for t in m["To"])]
+    if new: break
+    time.sleep(2)
+else:
+    print("2. no mail arrived"); sys.exit(1)
+text = json.load(urllib.request.urlopen("http://mailpit.krateo-system.svc.cluster.local:8025/api/v1/message/" + new[0]["ID"])).get("Text", "")
+hosts = sorted({urllib.parse.urlparse(u).netloc for u in re.findall(r"https?://[^\s<>\"]+", text)})
+print("2. host(s) of the link(s) in the mail:", hosts)
+sys.exit(0 if hosts == [os.environ["PUBLIC"].split("//")[1]] else 2)
+PY
+kc -n $NS exec -i internal-client -- env PUBLIC=$PUBLIC REALM=$REALM python - < "$WK/d.py" 2>&1 | tee "$OUT/d-internal.txt"; [ ${PIPESTATUS[0]} = 0 ] && pass "D platform components reach /admin and master on the internal address; mail links carry the public host" || fail "D internal-address check failed"
+echo "--- the same calls from outside, through the proxy (must be refused)"
+for pth in /realms/master/protocol/openid-connect/token /admin/realms/$REALM/users; do echo "outside $pth -> $(code $PUBLIC$pth)"; done
+
 # ------------------------------------------------------------------------------------------------ C
 step "C: hostname.admin = http://localhost:8080, port-forward, admin console"
 ISS1=$(cu $PUBLIC/realms/$REALM/.well-known/openid-configuration | jq -r .issuer)
