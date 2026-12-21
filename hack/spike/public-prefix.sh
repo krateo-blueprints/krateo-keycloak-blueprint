@@ -446,13 +446,23 @@ with sync_playwright() as p:
     check("A5 alice signs in through the proxy with the password set by kcadm", ok5, page.url.split("?")[0])
     body = page.inner_text("body")
     check("B2 the account page rendered (Personal info / alice)", re.search(r"(?i)personal info|alice", body) is not None)
-    # B3 change the password on the account side (the in-product Update password action of the account console)
-    page.goto(f"{PUBLIC}/realms/{REALM}/protocol/openid-connect/auth?client_id=account-console&redirect_uri={urllib.parse.quote(PUBLIC + '/realms/' + REALM + '/account/')}&response_type=code&scope=openid&kc_action=UPDATE_PASSWORD", wait_until="networkidle")
-    page.screenshot(path=f"{OUT}/b3-update-password.png")
-    if page.locator("input[type=password]").count():
-        if page.locator("input[name=password]").count() and page.locator("input[name=password-new]").count():
-            page.fill("input[name=password]", pw("alice1"))
-        fill_new(page, pw("alice2")); after(page, "b3-after-update")
+    # B3 change the password with the account page's own Account security > Signing in > Update (the console starts the Update password action itself)
+    page.goto(f"{PUBLIC}/realms/{REALM}/account/#/security/signing-in", wait_until="networkidle"); time.sleep(2)
+    page.screenshot(path=f"{OUT}/b3-signing-in.png")
+    upd = page.get_by_role("button", name=re.compile(r"^(update|set up)$", re.I))
+    print(f"   [b3] Signing in page: Update button(s) found: {upd.count()}; text: {page.inner_text('body')[:150]!r}")
+    if upd.count():
+        upd.first.click(); page.wait_for_load_state("networkidle"); time.sleep(2)
+        page.screenshot(path=f"{OUT}/b3-update-password.png")
+        if page.locator("input[type=password]").count():
+            if page.locator("input[name=password]").count() and page.locator("input[name=password-new]").count():
+                page.fill("input[name=password]", pw("alice1"))
+            fill_new(page, pw("alice2")); after(page, "b3-after-update")
+            check("B3 the Update password form of the account side was submitted and Keycloak returned to the account page", on_account(page), page.url.split("?")[0])
+        else:
+            check("B3 the Update button leads to a password form", False, page.url.split("?")[0])
+    else:
+        check("B3 the Signing in page offers the password Update button", False)
     c.close()
     c = ctx(); page = c.new_page()
     page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "alice", pw("alice2"))
@@ -593,7 +603,18 @@ for pth in /realms/master/protocol/openid-connect/token /admin/realms/$REALM/use
 # ------------------------------------------------------------------------------------------------ A6: the temporary admin is gone; the way back in
 step "A6: delete the temporary admin, then get back in with kc.sh bootstrap-admin"
 tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user "$ADMIN_USER" $ADMIN_CFG > /dev/null 2>&1 || fail "A6 admin login before deleting"
-AID=$(ex $KCADM get users -r master -q username=$ADMIN_USER --fields id --format csv --noquotes $ADMIN_CFG 2>/dev/null | tr -d '\r\n ')
+AID=$(ex $KCADM get users -r master -q username=$ADMIN_USER -q exact=true --fields id --format csv --noquotes $ADMIN_CFG 2>/dev/null | tr -d '\r\n ')
+echo "--- does kc.sh bootstrap-admin still work while the admin EXISTS (someone who lost the password runs it)?"
+tty_exec -- env KC_HTTP_MANAGEMENT_PORT=9001 KC_LOG_CONSOLE_COLOR=false /opt/keycloak/bin/kc.sh bootstrap-admin user --username "$ADMIN_USER" --password:env KC_BOOTSTRAP_ADMIN_PASSWORD --no-prompt > "$OUT/a6-exists-same.txt" 2>&1; RCX=$?
+echo "same username as the existing admin: rc=$RCX"; sed 's/\r$//' "$OUT/a6-exists-same.txt" | sed -E "s/\x1b\[[0-9;]*m//g" | grep -iE "exist|already|error|created|success" | head -4 | cut -c1-200
+tty_exec "$WK/pw/rec2" "$WK/pw/rec2" -- env KC_HTTP_MANAGEMENT_PORT=9001 KC_LOG_CONSOLE_COLOR=false /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin0 > "$OUT/a6-exists-other.txt" 2>&1; RCY=$?
+echo "another username while admin exists: rc=$RCY"; sed 's/\r$//' "$OUT/a6-exists-other.txt" | sed -E "s/\x1b\[[0-9;]*m//g" | grep -iE "exist|already|error|created|success" | head -4 | cut -c1-200
+[ $RCY = 0 ] && pass "A6 bootstrap-admin adds a second admin while the first exists (a different username works)" || fail "A6 bootstrap-admin with another username failed while admin exists"
+[ $RCX = 0 ] && note "A6 bootstrap-admin with the EXISTING username succeeded (rc=0)" || note "A6 bootstrap-admin with the EXISTING username is refused (rc=$RCX)"
+tty_exec "$WK/pw/rec2" -- $KCADM config credentials --server http://localhost:8080 --realm master --user recovery-admin0 $ADMIN_CFG > /dev/null 2>&1 && pass "A6 recovery-admin0 signs in" || fail "A6 recovery-admin0 does not sign in"
+r0=$(ex $KCADM get users -r master -q username=recovery-admin0 -q exact=true --fields id --format csv --noquotes $ADMIN_CFG 2>/dev/null | tr -d '\r\n ')
+[ -n "$r0" ] && ex $KCADM delete users/$r0 -r master $ADMIN_CFG >/dev/null 2>&1 && pass "A6 recovery-admin0 removed" || fail "A6 recovery-admin0 not removed"
+tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user "$ADMIN_USER" $ADMIN_CFG > /dev/null 2>&1 || fail "A6 admin login after the test"
 ex $KCADM delete users/$AID -r master $ADMIN_CFG > "$OUT/a6-delete.txt" 2>&1 && pass "A6 the temporary admin user was deleted (kcadm delete users/<id> -r master)" || { fail "A6 delete"; cat "$OUT/a6-delete.txt"; }
 ex sh -c 'rm -f /tmp/kcadm.config'
 tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user "$ADMIN_USER" $ADMIN_CFG > "$OUT/a6-login-gone.txt" 2>&1 \
@@ -626,7 +647,7 @@ tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8
 echo "--- how the recovery admins are removed"
 tty_exec "$WK/pw/rec1" -- $KCADM config credentials --server http://localhost:8080 --realm master --user recovery-admin $ADMIN_CFG > /dev/null 2>&1
 for u in recovery-admin recovery-admin2; do
-  id=$(ex $KCADM get users -r master -q username=$u --fields id --format csv --noquotes $ADMIN_CFG 2>/dev/null | tr -d '\r\n ')
+  id=$(ex $KCADM get users -r master -q username=$u -q exact=true --fields id --format csv --noquotes $ADMIN_CFG 2>/dev/null | tr -d '\r\n ')
   [ -n "$id" ] && ex $KCADM delete users/$id -r master $ADMIN_CFG >/dev/null 2>&1 && pass "A6 $u removed (kcadm delete users/<id> -r master)" || fail "A6 could not remove $u"
 done
 ex sh -c 'rm -f /tmp/kcadm.config'; ex sh -c 'ls /tmp/kcadm.config "$HOME/.keycloak/kcadm.config" 2>&1 | head -2'
