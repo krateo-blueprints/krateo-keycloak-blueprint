@@ -68,8 +68,14 @@ command -v jq >/dev/null || $SUDO apt-get install -y -qq jq >/dev/null 2>&1
 command -v openssl >/dev/null || $SUDO apt-get install -y -qq openssl >/dev/null 2>&1
 echo "kind $(kind version | head -1); kubectl $(kubectl version --client -o json | jq -r .clientVersion.gitVersion); helm $(helm version --short)"
 python3 -m venv "$WK/venv" && "$WK/venv/bin/pip" install -q playwright requests > "$WK/pip.log" 2>&1 || { tail "$WK/pip.log"; exit 1; }
-$SUDO "$WK/venv/bin/playwright" install --with-deps chromium > "$WK/pw-install.log" 2>&1 || { tail -5 "$WK/pw-install.log"; exit 1; }
-pass "tools and headless Chromium installed"
+# system libraries as root, the browsers for THIS user (installing both as root put them in root's cache, where this user's Playwright did not look)
+$SUDO "$WK/venv/bin/playwright" install-deps chromium > "$WK/pw-deps.log" 2>&1 || { tail -5 "$WK/pw-deps.log"; exit 1; }
+"$WK/venv/bin/playwright" install chromium chromium-headless-shell > "$WK/pw-install.log" 2>&1 || { tail -5 "$WK/pw-install.log"; exit 1; }
+"$WK/venv/bin/python" -I - > "$WK/pw-probe.log" 2>&1 <<'PY' && pass "tools and headless Chromium installed and it starts" || { echo "FAIL  the headless browser cannot start: $(tail -3 "$WK/pw-probe.log" | tr '\n' ' ')"; exit 1; }
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    b = p.chromium.launch(); pg = b.new_page(); pg.goto("data:text/html,<title>ok</title>"); assert pg.title() == "ok"; b.close()
+PY
 
 # ------------------------------------------------------------------------------------------------ cluster and stack
 step "kind cluster"
@@ -179,6 +185,8 @@ data:
         proxy_buffers 8 16k;
         location ^~ /realms/$REALM/ { proxy_pass http://keycloak-service.$NS.svc.cluster.local:8080; }
         location ^~ /resources/ { proxy_pass http://keycloak-service.$NS.svc.cluster.local:8080; }
+        # exact: nginx would otherwise answer /realms/$REALM (no slash) with a 301 to the prefix
+        location = /realms/$REALM { set \$refused 1; return 404; }
         location / { set \$refused 1; return 404; }
       }
     }
@@ -219,6 +227,9 @@ code() { cu -o /dev/null -w '%{http_code}' "$@"; }
 for p in /realms/master/.well-known/openid-configuration /admin/master/console/ /admin/ /metrics /health /realms/$REALM /; do
   [ "$(code $PUBLIC$p)" = 404 ] && pass "refused $p -> 404" || fail "$p not refused"
 done
+echo "--- what Keycloak itself answers to /realms/$REALM (no trailing slash), asked from inside the cluster through the proxy pod"
+kc -n $NS exec deploy/proxy -- wget -S -O /dev/null http://keycloak-service.$NS.svc.cluster.local:8080/realms/$REALM 2>&1 | grep -E "HTTP/|Content-Type|Location" | sed 's/^ *//' | sed 's/^/keycloak: /'
+kc -n $NS exec deploy/proxy -- wget -qO- http://keycloak-service.$NS.svc.cluster.local:8080/realms/$REALM 2>/dev/null | jq -c 'keys' | sed 's/^/keycloak body keys: /'
 ISS0=$(cu $PUBLIC/realms/$REALM/.well-known/openid-configuration | jq -r .issuer)
 echo "issuer (before): $ISS0"; [ "$ISS0" = "$PUBLIC/realms/$REALM" ] && pass "issuer is the public address" || fail "issuer is $ISS0"
 
