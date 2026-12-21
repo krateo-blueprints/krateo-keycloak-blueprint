@@ -11,6 +11,12 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## Unreleased — BREAKING: no ambient credentials; `google.gkeEnvironment` removed
+
+**keycloak**: the chart no longer relies on ambient credentials (a cloud metadata server or node identity).
+`db.cloudnativepg.backup.objectStore.google.gkeEnvironment` and `db.cloudnativepg.recovery.source.store.google.gkeEnvironment` are removed
+from the values (the schema keeps the key only to accept `false`). **Breaking for anyone who set the key to `true`**: it is refused by the template, with a message naming the key and the replacements (the schema keeps the key as a plain boolean, so the message is the same with or without schema validation). `false`, the default of releases up to 0.11.0, is accepted and renders exactly like the key absent, so upgrades carrying old values are unaffected.
+Use `google.applicationCredentials` (a key Secret) or `s3` credentials, both Secret references. Renders that never set the key are unchanged.
 ## 2026-12-19 — backups: alert when WAL archiving fails or stops
 
 **keycloak**: `db.cloudnativepg.backup.objectStore.alerts` (`enabled` default false, `interval` 15m, `failureThreshold` 6, `absenceWindow` 15m,
