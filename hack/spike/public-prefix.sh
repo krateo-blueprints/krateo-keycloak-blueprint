@@ -21,8 +21,8 @@ export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA
 KC_VERSION=${KC_CHARTS_VERSION:-0.12.0}
 CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.28.3}
 KIND_VERSION=${KIND_VERSION:-v0.30.0}
-NS=keycloak-system
-REALM=platform
+NS=krateo-system
+REALM=krateo
 PUBLIC_HOST=keycloak.example.test
 PUBLIC=https://$PUBLIC_HOST
 PF=8443            # host port the proxy Service is forwarded to; the browser and curl map $PUBLIC_HOST:443 to it
@@ -41,6 +41,7 @@ cleanup() {
   rc=$?
   echo "== cleanup rc=$rc $(now)"
   for p in "${BG_PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
+  [ -s "$KCFG" ] && kc -n $NS exec keycloak-0 -- sh -c 'rm -f "$HOME/.keycloak/kcadm.config" /tmp/kcadm.config' >/dev/null 2>&1   # kcadm login file removed also when a step failed
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/pods.txt" 2>&1
     kc -n $NS get keycloak -o yaml > "$OUT/keycloak-cr.yaml" 2>&1
@@ -75,6 +76,20 @@ step "kind cluster"
 kind get clusters 2>&1 | grep -qx "$NAME" && { echo "cluster $NAME exists, refusing"; exit 3; }
 kind create cluster --name "$NAME" --kubeconfig "$KCFG" --wait 180s || exit 1
 [ "$(kc config current-context)" = "kind-$NAME" ] || { echo "wrong context"; exit 2; }
+# API server audit log of pods/exec (level Request keeps the request URI, i.e. the command line), to the apiserver's stdout
+NODE=$NAME-control-plane
+cat > "$WK/audit-policy.yaml" <<YAML
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  - level: Request
+    resources: [{group: "", resources: ["pods/exec"]}]
+  - level: None
+YAML
+docker cp "$WK/audit-policy.yaml" $NODE:/etc/kubernetes/pki/audit-policy.yaml
+docker exec $NODE sh -c "sed -i 's|^\\( *\\)- kube-apiserver\$|&\\n\\1- --audit-policy-file=/etc/kubernetes/pki/audit-policy.yaml\\n\\1- --audit-log-path=-|' /etc/kubernetes/manifests/kube-apiserver.yaml && grep -c audit /etc/kubernetes/manifests/kube-apiserver.yaml"
+sleep 20; waitfor 60 kc get --raw /readyz && pass "API server back with the exec audit policy" || { fail "API server not back"; exit 1; }
 
 step "CloudNativePG $CNPG_CHART_VERSION, keycloak-operator and keycloak $KC_VERSION (released charts)"
 hm install cnpg oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg --version "$CNPG_CHART_VERSION" -n cnpg-system --create-namespace --wait --timeout 8m > "$WK/cnpg.log" 2>&1 \
@@ -130,6 +145,7 @@ spec:
     users:
       - {username: alice, email: alice@example.test, firstName: Alice, lastName: Example, enabled: true, emailVerified: true}
       - {username: bob, email: bob@example.test, firstName: Bob, lastName: Example, enabled: true, emailVerified: true}
+      - {username: dave, email: dave@example.test, firstName: Dave, lastName: Example, enabled: true, emailVerified: true}
       - {username: carol, email: carol@example.test, firstName: Carol, lastName: Example, enabled: true, emailVerified: true}
 YAML
 waitfor 120 bash -c "kubectl --kubeconfig $KCFG -n $NS get keycloakrealmimport $REALM -o json | jq -e '.status.conditions[]?|select(.type==\"Done\" and .status==\"True\")'" \
@@ -247,7 +263,7 @@ if used < len(answers):
 sys.exit(os.waitstatus_to_exitcode(st))
 PY
 gen() { openssl rand -hex 16 > "$WK/pw/$1"; chmod 600 "$WK/pw/$1"; }
-for u in alice1 alice2 bob1 carol1; do gen $u; done
+for u in alice1 alice2 bob1 carol1 dave1 dave2 rec1 rec2; do gen $u; done
 KCADM=/opt/keycloak/bin/kcadm.sh
 ADMIN_USER=$(kc -n $NS get secret keycloak-bootstrap-admin -o jsonpath='{.data.username}' | base64 -d)
 kc -n $NS get secret keycloak-bootstrap-admin -o jsonpath='{.data.password}' | base64 -d > "$WK/pw/admin"; chmod 600 "$WK/pw/admin"
@@ -277,6 +293,9 @@ if [ $RC2 = 0 ]; then pass "A2 set-password with ONE prompt (the new password)";
   note "A2 with one answer failed (rc=$RC2); trying two answers (password and confirmation)"
   tty_exec "$WK/pw/alice1" "$WK/pw/alice1" -- $KCADM set-password -r $REALM --username alice $CFG > "$OUT/a-setpassword2.txt" 2>"$OUT/a-setpassword2.err" && pass "A2b set-password needs password + confirmation" || { fail "A2b set-password failed"; sed 's/\r$//' "$OUT/a-setpassword2.txt"; cat "$OUT/a-setpassword2.err"; }
 fi
+echo "--- the TEMPORARY variant: dave must change the password at the first sign-in (prompted)"
+tty_exec "$WK/pw/dave1" -- $KCADM set-password -r $REALM --username dave --temporary $CFG > "$OUT/a-setpassword-temporary.txt" 2>"$OUT/a-setpassword-temporary.err" \
+  && pass "A2t set-password --temporary (one prompt)" || { fail "A2t set-password --temporary"; sed 's/\r$//' "$OUT/a-setpassword-temporary.txt"; cat "$OUT/a-setpassword-temporary.err"; }
 echo "--- remove the config"
 FILES=$(ex sh -c 'ls "$HOME/.keycloak/kcadm.config" /tmp/kcadm.config 2>/dev/null' | tr '\n' ' ')
 echo "config files present: $FILES"
@@ -289,6 +308,20 @@ for pw in admin alice1; do
   [ "$n" = 0 ] && pass "A4 no file in the pod holds the $pw password (/tmp, home, data, conf)" || { fail "A4 $n file(s) in the pod hold the $pw password"; LEAKS=1; }
   n=$(kc -n $NS logs keycloak-0 --tail=-1 2>/dev/null | grep -cF -f "$WK/pw/$pw")
   [ "$n" = 0 ] && pass "A4 the pod log has no occurrence of the $pw password" || fail "A4 the pod log has $n line(s) with the $pw password"
+done
+echo "--- the audit log of the API server: the exec command lines it recorded (what an auditor can read)"
+sleep 3
+AUD=$(kc -n kube-system logs kube-apiserver-$NAME-control-plane 2>/dev/null | grep '"resource":"pods"' | grep '"subresource":"exec"' | grep -o '"requestURI":"[^"]*"' | sed 's/"requestURI":"//; s/"$//')
+echo "$AUD" | python3 -I -c 'import sys,urllib.parse as u
+for l in sys.stdin:
+    q=u.urlparse(l.strip()).query
+    c=[v for k,v in u.parse_qsl(q) if k=="command"]
+    print("exec:", " ".join(c))' | sed 's/^/  /' | tee "$OUT/a-audit-exec.txt" | head -40
+echo "(audited exec requests: $(echo "$AUD" | grep -c .))"
+[ "$(echo "$AUD" | grep -c .)" -gt 0 ] && pass "A4 the audit log recorded the exec requests (the check below is meaningful)" || fail "A4 no exec request in the audit log (policy not active?)"
+for pw in admin alice1 dave1; do
+  n=$(echo "$AUD" | python3 -I -c 'import sys,urllib.parse as u; sys.stdout.write(u.unquote(sys.stdin.read()))' | grep -cF -f "$WK/pw/$pw")
+  [ "$n" = 0 ] && pass "A4 no audited exec command line contains the $pw password" || fail "A4 an audited exec command line contains the $pw password"
 done
 ex sh -c 'ls -la "$HOME"/.bash_history "$HOME"/.sh_history 2>&1 | head -3' | sed 's/^/history: /'
 kc -n $NS get pod keycloak-0 -o json | jq -r '"securityContext: "+(.spec.securityContext|tojson)+" container: "+(.spec.containers[0].securityContext|tojson)'
@@ -381,6 +414,19 @@ with sync_playwright() as p:
     c = ctx(); page = c.new_page()
     page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "alice", pw("alice1")); page.wait_for_load_state("networkidle"); time.sleep(2)
     check("B3 control: the OLD password no longer signs in", "login-actions" in page.url or f"/realms/{REALM}/account" not in page.url)
+    c.close()
+    # A2t: dave, whose password was set with --temporary, is forced to change it at the first sign-in; the change works through the proxy
+    c = ctx(); page = c.new_page()
+    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "dave", pw("dave1")); page.wait_for_load_state("networkidle"); time.sleep(2)
+    page.screenshot(path=f"{OUT}/a2t-forced-update.png")
+    forced = page.locator("input[name=password-new], input#password-new").count() > 0
+    check("A2t the temporary password sends dave to the Update password page at the first sign-in", forced, page.url.split("?")[0])
+    if forced:
+        fill_new(page, pw("dave2")); page.wait_for_load_state("networkidle"); time.sleep(3)
+        check("A2t after the change dave lands in the account page", f"/realms/{REALM}/account" in page.url and "login-actions" not in page.url, page.url.split("?")[0])
+    c.close(); c = ctx(); page = c.new_page()
+    page.goto(f"{PUBLIC}/realms/{REALM}/account", wait_until="networkidle"); login(page, "dave", pw("dave2")); page.wait_for_load_state("networkidle"); time.sleep(2)
+    check("A2t dave signs in with the new password and is not asked again", f"/realms/{REALM}/account" in page.url and page.locator("input[name=password-new]").count() == 0, page.url.split("?")[0])
     c.close()
     # B4 Forgot password? (bob)
     c = ctx(); page = c.new_page()
@@ -478,4 +524,46 @@ kc -n $NS get keycloak keycloak -o json | jq -c '{ready: (.status.conditions[]?|
 kc -n $NS get pod keycloak-0 -o json | jq -r '"restarts: \(.status.containerStatuses[0].restartCount)"'
 curl -s http://localhost:8080/realms/master/.well-known/openid-configuration | jq -r '"master issuer via localhost: "+.issuer'
 cu -o /dev/null -w 'discovery of the platform realm through the proxy after C: %{http_code}\n' $PUBLIC/realms/$REALM/.well-known/openid-configuration
+
+# ------------------------------------------------------------------------------------------------ A6: the temporary admin is gone; the way back in
+step "A6: delete the temporary admin, then get back in with kc.sh bootstrap-admin"
+tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user "$ADMIN_USER" $ADMIN_CFG > /dev/null 2>&1 || fail "A6 admin login before deleting"
+AID=$(ex $KCADM get users -r master -q username=$ADMIN_USER --fields id --format csv --noquotes $ADMIN_CFG 2>/dev/null | tr -d '\r\n ')
+ex $KCADM delete users/$AID -r master $ADMIN_CFG > "$OUT/a6-delete.txt" 2>&1 && pass "A6 the temporary admin user was deleted (kcadm delete users/<id> -r master)" || { fail "A6 delete"; cat "$OUT/a6-delete.txt"; }
+ex sh -c 'rm -f /tmp/kcadm.config'
+tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user "$ADMIN_USER" $ADMIN_CFG > "$OUT/a6-login-gone.txt" 2>&1 \
+  && fail "A6 the deleted admin still signs in" || pass "A6 the deleted admin can no longer sign in (no admin left)"
+ex sh -c 'rm -f /tmp/kcadm.config'
+echo "--- kc.sh bootstrap-admin user --help"
+ex /opt/keycloak/bin/kc.sh bootstrap-admin user --help 2>&1 | head -40 | tee "$OUT/a6-help.txt"
+P0=$(kc -n $NS get pod keycloak-0 -o jsonpath='{.metadata.uid}/{.status.containerStatuses[0].restartCount}')
+echo "--- (prompt variant) kc.sh bootstrap-admin user --username recovery-admin   [password + confirmation prompted]"
+t0=$(date +%s)
+tty_exec "$WK/pw/rec1" "$WK/pw/rec1" -- /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin > "$OUT/a6-bootstrap1.txt" 2>"$OUT/a6-bootstrap1.err"; RCB=$?
+echo "rc=$RCB, $(( $(date +%s) - t0 ))s"; sed 's/\r$//' "$OUT/a6-bootstrap1.txt" | tail -15; tail -5 "$OUT/a6-bootstrap1.err"
+if [ $RCB != 0 ]; then
+  note "A6 retry with --optimized"
+  tty_exec "$WK/pw/rec1" "$WK/pw/rec1" -- /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin --optimized > "$OUT/a6-bootstrap1b.txt" 2>"$OUT/a6-bootstrap1b.err"; RCB=$?
+  echo "rc=$RCB"; sed 's/\r$//' "$OUT/a6-bootstrap1b.txt" | tail -15; tail -5 "$OUT/a6-bootstrap1b.err"
+fi
+[ $RCB = 0 ] && pass "A6 kc.sh bootstrap-admin user ran in the pod while the server was running" || fail "A6 bootstrap-admin failed (rc=$RCB)"
+P1=$(kc -n $NS get pod keycloak-0 -o jsonpath='{.metadata.uid}/{.status.containerStatuses[0].restartCount}')
+[ "$P0" = "$P1" ] && pass "A6 the server was not restarted (pod $P0 unchanged)" || fail "A6 the pod changed: $P0 -> $P1"
+tty_exec "$WK/pw/rec1" -- $KCADM config credentials --server http://localhost:8080 --realm master --user recovery-admin $ADMIN_CFG > "$OUT/a6-login-rec.txt" 2>&1 \
+  && pass "A6 the running server accepts the new admin at once (no restart)" || { fail "A6 the new admin does not sign in"; sed 's/\r$//' "$OUT/a6-login-rec.txt" | tail -5; }
+echo "--- (environment variable variant) the variable is read INSIDE the pod; names only:"
+ex sh -c 'env | grep "^KC_BOOTSTRAP" | sed "s/=.*//"'
+tty_exec -- /opt/keycloak/bin/kc.sh bootstrap-admin user --username recovery-admin2 --password:env KC_BOOTSTRAP_ADMIN_PASSWORD --no-prompt > "$OUT/a6-bootstrap2.txt" 2>"$OUT/a6-bootstrap2.err"; RCE=$?
+echo "rc=$RCE"; sed 's/\r$//' "$OUT/a6-bootstrap2.txt" | tail -8; tail -5 "$OUT/a6-bootstrap2.err"
+[ $RCE = 0 ] && pass "A6 --password:env VAR works (the variable stays in the pod)" || fail "A6 the env variant failed (rc=$RCE)"
+tty_exec "$WK/pw/admin" -- $KCADM config credentials --server http://localhost:8080 --realm master --user recovery-admin2 $ADMIN_CFG > /dev/null 2>&1 \
+  && pass "A6 recovery-admin2 signs in with the password the env variable held" || fail "A6 recovery-admin2 does not sign in"
+echo "--- how the recovery admins are removed"
+tty_exec "$WK/pw/rec1" -- $KCADM config credentials --server http://localhost:8080 --realm master --user recovery-admin $ADMIN_CFG > /dev/null 2>&1
+for u in recovery-admin recovery-admin2; do
+  id=$(ex $KCADM get users -r master -q username=$u --fields id --format csv --noquotes $ADMIN_CFG 2>/dev/null | tr -d '\r\n ')
+  [ -n "$id" ] && ex $KCADM delete users/$id -r master $ADMIN_CFG >/dev/null 2>&1 && pass "A6 $u removed (kcadm delete users/<id> -r master)" || fail "A6 could not remove $u"
+done
+ex sh -c 'rm -f /tmp/kcadm.config'; ex sh -c 'ls /tmp/kcadm.config "$HOME/.keycloak/kcadm.config" 2>&1 | head -2'
+for pw in rec1 admin; do n=$(kc -n $NS logs keycloak-0 --tail=-1 | grep -cF -f "$WK/pw/$pw"); [ "$n" = 0 ] && pass "A6 the pod log has no occurrence of the $pw password" || fail "A6 the pod log holds the $pw password"; done
 echo; echo "FAILS=$FAILS"; exit $FAILS
