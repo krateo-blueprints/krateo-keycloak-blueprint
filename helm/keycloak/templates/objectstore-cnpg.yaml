@@ -107,13 +107,9 @@ spec:
     {{- end }}
     {{- if $useGoogle }}
     googleCredentials:
-      {{- if $g.gkeEnvironment }}
-      gkeEnvironment: true
-      {{- else }}
       applicationCredentials:
         name: {{ $g.applicationCredentials.name | quote }}
         key: {{ $g.applicationCredentials.key | quote }}
-      {{- end }}
     {{- end }}
     {{- if or $wal.compression $wal.maxParallel }}
     wal:

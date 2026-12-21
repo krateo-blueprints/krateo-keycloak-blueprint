@@ -289,10 +289,6 @@
                             }
                           },
                           "additionalProperties": false
-                        },
-                        "gkeEnvironment": {
-                          "type": "boolean",
-                          "description": "Use the GKE workload identity instead of a key. Mutually exclusive with applicationCredentials."
                         }
                       },
                       "additionalProperties": false
@@ -640,10 +636,6 @@
                                   }
                                 },
                                 "additionalProperties": false
-                              },
-                              "gkeEnvironment": {
-                                "type": "boolean",
-                                "description": "Use the GKE workload identity instead of a key. Mutually exclusive with applicationCredentials."
                               }
                             },
                             "additionalProperties": false

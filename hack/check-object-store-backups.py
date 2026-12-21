@@ -12,11 +12,13 @@
 3. RENDERS. s3 and google variants; the checksum and addressing-style passthroughs; the recovery Cluster (bootstrap.recovery
    from the plugin source, target mapping, keep, no archiving by default); the main Cluster identical with and without
    recovery; serve=recovery / main repoints the Keycloak CR; the ObjectStore and every Cluster carry keep.
-4. REFUSALS. no credentials, two credential kinds, a literal secret, a missing name/key, scheme mismatch, external
-   provider, missing ObjectStore kind; recovery with the main's clusterName, two targets, no source, an archive
-   serverName equal to the source's or the main's; serve=recovery without recovery; the ExternalSecret option (an
-   inline Secret reference together with it, no secretStoreRef.name, an s3 kind without both keys, s3 and google together,
-   no remote key, gkeEnvironment, without objectStore.enabled, a literal value, the ExternalSecret kind not served).
+4. REFUSALS. gkeEnvironment (removed: an ambient credential) set to true or false on either store is refused, by the schema
+   and, with the schema skipped, by the template with a message naming the key and the replacements. No credentials, two
+   credential kinds, a literal secret, a missing name/key, scheme mismatch, external provider, missing ObjectStore kind;
+   recovery with the main's clusterName, two targets, no source, an archive serverName equal to the source's or the main's;
+   serve=recovery without recovery; the ExternalSecret option (an inline Secret reference together with it, no
+   secretStoreRef.name, an s3 kind without both keys, s3 and google together, no remote key, without objectStore.enabled, a
+   literal value, the ExternalSecret kind not served).
 5. EXTERNALSECRET RENDERS. One ExternalSecret <cluster>-objectstore-credentials (v1, Owner, keep, key and property mapped), the
    ObjectStore pointing at the Secret it produces; google variant; none when off.
 
@@ -212,9 +214,9 @@ try:
         errors.append(f"Cluster spec.plugins wrong: {pl}")
     if os_["metadata"].get("annotations") != KEEP or cl["metadata"].get("annotations") != KEEP:
         errors.append("the ObjectStore and the Cluster must carry helm.sh/resource-policy: keep")
-    rc, g, err = render(chart, "--set", P + "enabled=true", "--set", P + "destinationPath=gs://example-bucket/kc", "--set", P + "google.gkeEnvironment=true")
-    if rc or "gkeEnvironment: true" not in g:
-        errors.append(f"google gkeEnvironment variant did not render: {err[:200]}")
+    rc, g, err = render(chart, "--set", P + "enabled=true", "--set", P + "destinationPath=gs://example-bucket/kc", "--set", P + "google.applicationCredentials.name=gcs-key", "--set", P + "google.applicationCredentials.key=key.json")
+    if rc or "applicationCredentials" not in g or "gkeEnvironment" in g:
+        errors.append(f"google applicationCredentials variant did not render: {err[:200]}")
     rc, ck, err = render(chart, *S3, "--set", P + "sidecar.checksumsWhenRequired=true", "--set", P + "s3AddressingStyle=path")
     ob = find(docs(ck), "ObjectStore") if rc == 0 else None
     env = {e["name"]: e["value"] for e in ob["spec"]["instanceSidecarConfiguration"]["env"]} if ob else {}
@@ -267,13 +269,18 @@ try:
     # 4. refusals
     base_on = ["--set", P + "enabled=true", "--set", P + "destinationPath=s3://example-bucket/kc"]
     expect_fail(chart, "no credentials", "no credentials given", *base_on)
-    expect_fail(chart, "two credential kinds", "more than one credential kind", *S3, "--set", P + "google.gkeEnvironment=true")
+    expect_fail(chart, "two credential kinds", "more than one credential kind", *S3, "--set", P + "google.applicationCredentials.name=gcs-key", "--set", P + "google.applicationCredentials.key=key.json")
     expect_fail(chart, "literal secret", "values don't meet the specifications of the schema", *base_on, "--set", P + "s3.secretAccessKey=literal-value")
     expect_fail(chart, "literal secret, schema skipped", "literal value is not accepted", *base_on, "--set", P + "s3.secretAccessKey=literal-value", "--skip-schema-validation")
     expect_fail(chart, "unknown literal field", "additional properties", *base_on, "--set", P + "s3.accessKey=literal-value")
     expect_fail(chart, "missing key", "needs both name and key", *base_on, "--set", P + "s3.accessKeyId.name=creds", "--set", P + "s3.secretAccessKey.name=creds", "--set", P + "s3.secretAccessKey.key=SECRET")
     expect_fail(chart, "missing destinationPath", "destinationPath is required", "--set", P + "enabled=true")
-    expect_fail(chart, "scheme mismatch", "starting with gs://", *base_on, "--set", P + "google.gkeEnvironment=true")
+    expect_fail(chart, "scheme mismatch", "starting with gs://", *base_on, "--set", P + "google.applicationCredentials.name=gcs-key", "--set", P + "google.applicationCredentials.key=key.json")
+    GKE = ["--set", P + "enabled=true", "--set", P + "destinationPath=gs://example-bucket/kc"]
+    for val in ("true", "false"):
+        expect_fail(chart, f"gkeEnvironment={val} (schema)", "additional properties 'gkeEnvironment'", *GKE, "--set", P + "google.gkeEnvironment=" + val)
+        expect_fail(chart, f"gkeEnvironment={val} (template)", "db.cloudnativepg.backup.objectStore.google.gkeEnvironment was removed", *GKE, "--set", P + "google.gkeEnvironment=" + val, "--skip-schema-validation")
+        expect_fail(chart, f"gkeEnvironment={val} (template, remedy named)", "Use s3 credentials or google.applicationCredentials", *GKE, "--set", P + "google.gkeEnvironment=" + val, "--skip-schema-validation")
     expect_fail(chart, "external provider", "applies only to db.provider=cloudnativepg", *S3, "--set", "db.provider=external", "--set", "db.secret.password=pinned")
     expect_fail(chart, "missing ObjectStore kind", "needs the kind ObjectStore", *S3, api=False)
     rc, _, err = render(chart, *S3, api=False)
@@ -372,7 +379,6 @@ try:
         ("ES s3 and google", [*ESBASE, *ESS3, "--set", E + "google.applicationCredentials.key=k"], "both an s3 and a google remote key"),
         ("ES no remote key", [*ESBASE, "--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s"], "no remote key set"),
         ("ES property without key", [*ESBASE, "--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s", "--set", E + "s3.accessKeyId.property=p"], "needs the remote key"),
-        ("ES + gkeEnvironment", ["--set", P + "enabled=true", "--set", P + "destinationPath=gs://b/k", "--set", P + "google.gkeEnvironment=true", "--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s", "--set", E + "google.applicationCredentials.key=k"], "cannot be combined with externalSecret"),
         ("ES without objectStore", ["--set", E + "enabled=true", "--set", E + "secretStoreRef.name=s"], "needs db.cloudnativepg.backup.objectStore.enabled"),
         ("ES bad kind", [*ESBASE, *ESS3, "--set", E + "secretStoreRef.kind=Bogus"], "secretStoreRef"),
         ("ES literal value", [*ESBASE, *ESS3, "--set", E + "s3.secretAccessKey=literal-value"], "values don't meet the specifications of the schema"),
@@ -419,8 +425,8 @@ try:
     env = {e["name"]: e["value"] for e in ob["spec"]["instanceSidecarConfiguration"]["env"]} if ob else {}
     if env != {"AWS_REQUEST_CHECKSUM_CALCULATION": "when_required", "AWS_RESPONSE_CHECKSUM_VALIDATION": "when_required"} or ob["spec"]["configuration"].get("s3AddressingStyle") != "path":
         errors.append(f"store passthroughs wrong: {env} {err[:120]}")
-    rc, go, err = render(chart, *REC, "--set", Q + "enabled=true", "--set", Q + "destinationPath=gs://example-copy/kc", "--set", Q + "google.gkeEnvironment=true")
-    if rc or "gkeEnvironment: true" not in go:
+    rc, go, err = render(chart, *REC, "--set", Q + "enabled=true", "--set", Q + "destinationPath=gs://example-copy/kc", "--set", Q + "google.applicationCredentials.name=gcs-key", "--set", Q + "google.applicationCredentials.key=key.json")
+    if rc or "applicationCredentials" not in go or "gkeEnvironment" in go:
         errors.append(f"store google variant did not render: {err[:150]}")
     QE = Q + "externalSecret."
     QES = ["--set", Q + "enabled=true", "--set", Q + "destinationPath=s3://example-copy/kc", "--set", QE + "enabled=true", "--set", QE + "secretStoreRef.name=example-store",
@@ -441,10 +447,13 @@ try:
     expect_fail(chart, "store conflicts with an explicit source.objectStore", "conflicts with db.cloudnativepg.recovery.source.store.enabled", *REC, *STORE, "--set", R + "source.objectStore=elsewhere")
     expect_fail(chart, "store without destinationPath", "destinationPath is required", *REC, "--set", Q + "enabled=true")
     expect_fail(chart, "store without credentials", "no credentials given", *REC, *QB)
-    expect_fail(chart, "store with two credential kinds", "more than one credential kind", *REC, *STORE, "--set", Q + "google.gkeEnvironment=true")
+    expect_fail(chart, "store with two credential kinds", "more than one credential kind", *REC, *STORE, "--set", Q + "google.applicationCredentials.name=gcs-key", "--set", Q + "google.applicationCredentials.key=key.json")
+    for val in ("true", "false"):
+        expect_fail(chart, f"store gkeEnvironment={val} (schema)", "additional properties 'gkeEnvironment'", *REC, *QB, "--set", Q + "google.gkeEnvironment=" + val)
+        expect_fail(chart, f"store gkeEnvironment={val} (template)", "db.cloudnativepg.recovery.source.store.google.gkeEnvironment was removed", *REC, *QB, "--set", Q + "google.gkeEnvironment=" + val, SK)
     expect_fail(chart, "store literal secret", "values don't meet the specifications of the schema", *REC, *QB, "--set", Q + "s3.secretAccessKey=literal")
     expect_fail(chart, "store literal secret, schema skipped", "recovery.source.store.s3.secretAccessKey must be a Secret reference", *REC, *QB, "--set", Q + "s3.secretAccessKey=literal", SK)
-    expect_fail(chart, "store scheme mismatch", "recovery.source.store.google credentials need a destinationPath starting with gs://", *REC, *QB, "--set", Q + "google.gkeEnvironment=true")
+    expect_fail(chart, "store scheme mismatch", "recovery.source.store.google credentials need a destinationPath starting with gs://", *REC, *QB, "--set", Q + "google.applicationCredentials.name=gcs-key", "--set", Q + "google.applicationCredentials.key=key.json")
     expect_fail(chart, "store retentionPolicy", "additional properties 'retentionPolicy'", *REC, *STORE, "--set", Q + "retentionPolicy=30d")
     expect_fail(chart, "store wal compression", "additional properties 'wal'", *REC, *STORE, "--set", Q + "wal.compression=gzip")
     expect_fail(chart, "store schedule", "additional properties 'scheduledBackup'", *REC, *STORE, "--set", Q + "scheduledBackup.schedule=0 0 2 * * *")

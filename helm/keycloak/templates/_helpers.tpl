@@ -82,12 +82,17 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- /* a reference is "given" when name or key is set; a given one needs both */ -}}
 {{- $s3 := $os.s3 | default dict }}
 {{- $g := $os.google | default dict }}
+{{- /* gkeEnvironment (GKE Workload Identity through the node metadata server) was removed: an ambient credential tied to one
+     provider. Any value, true or false, is refused rather than silently ignored. */ -}}
+{{- if hasKey $g "gkeEnvironment" }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.google.gkeEnvironment was removed: the chart does not rely on ambient credentials (a cloud metadata server or node identity). Use s3 credentials or google.applicationCredentials (a key Secret) instead") }}
+{{- end }}
 {{- range $label, $m := dict "s3" $s3 "google" $g }}
 {{- if not (kindIs "map" $m) }}
 {{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.%s must be an object of Secret references; a literal value is not accepted") $label) }}
 {{- end }}
 {{- range $k, $v := $m }}
-{{- if and (ne $k "gkeEnvironment") (not (kindIs "map" $v)) }}
+{{- if not (kindIs "map" $v) }}
 {{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.%s.%s must be a Secret reference {name, key}; a literal value is not accepted") $label $k) }}
 {{- end }}
 {{- end }}
@@ -107,9 +112,6 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end }}
 {{- if $inline }}
 {{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret.enabled produces the credential Secret itself: %s must be empty (a Secret reference of your own and an ExternalSecret are mutually exclusive)") (join ", " $inline)) }}
-{{- end }}
-{{- if $g.gkeEnvironment }}
-{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.google.gkeEnvironment needs no credential Secret: it cannot be combined with externalSecret.enabled") }}
 {{- end }}
 {{- if not (dig "secretStoreRef" "name" "" $es) }}
 {{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.externalSecret.secretStoreRef.name is required when externalSecret.enabled") }}
@@ -154,15 +156,12 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end }}
 {{- end }}
 {{- $useS3 := or (hasKey $given "s3.accessKeyId") (hasKey $given "s3.secretAccessKey") (hasKey $given "s3.region") }}
-{{- $useGoogle := or (hasKey $given "google.applicationCredentials") $g.gkeEnvironment }}
-{{- if and (hasKey $given "google.applicationCredentials") $g.gkeEnvironment }}
-{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore.google: set applicationCredentials or gkeEnvironment, not both") }}
-{{- end }}
+{{- $useGoogle := hasKey $given "google.applicationCredentials" }}
 {{- if and $useS3 $useGoogle }}
 {{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore: more than one credential kind given (s3 and google); set exactly one") }}
 {{- end }}
 {{- if not (or $useS3 $useGoogle) }}
-{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore: no credentials given; set exactly one of s3 (accessKeyId, secretAccessKey) or google (applicationCredentials or gkeEnvironment)") }}
+{{- fail (replace "db.cloudnativepg.backup.objectStore" $p "db.cloudnativepg.backup.objectStore: no credentials given; set exactly one of s3 (accessKeyId, secretAccessKey) or google (applicationCredentials)") }}
 {{- end }}
 {{- if $useS3 }}
 {{- if not (and (hasKey $given "s3.accessKeyId") (hasKey $given "s3.secretAccessKey")) }}

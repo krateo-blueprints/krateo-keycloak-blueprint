@@ -102,8 +102,10 @@ helm install plugin-barman-cloud oci://ghcr.io/cloudnative-pg/charts/plugin-barm
 Enabled, the chart refuses to render when `barmancloud.cnpg.io/v1/ObjectStore` is not served, naming the plugin; for an
 offline `helm template` pass `--api-versions barmancloud.cnpg.io/v1/ObjectStore`. The credentials are Secret
 **references** only (`{name, key}`); the schema has no field for a literal value. Exactly one kind: `s3`
-(`accessKeyId` + `secretAccessKey`, optional `region`) or `google` (`applicationCredentials` or
-`gkeEnvironment: true`). Azure is not offered: its credential model has five alternatives and does not map onto the
+(`accessKeyId` + `secretAccessKey`, optional `region`) or `google` (`applicationCredentials`, a key Secret). The chart does not
+rely on ambient credentials (a cloud metadata server or node identity): `google.gkeEnvironment` was removed from
+`objectStore` and from `recovery.source.store`, and setting it, true or false, is refused (breaking for anyone who set it:
+switch to `google.applicationCredentials` or to s3 credentials). Azure is not offered: its credential model has five alternatives and does not map onto the
 same shape, so use the plugin's own `ObjectStore` for it.
 
 ```yaml
@@ -159,7 +161,7 @@ Owner`, producing a Secret of the same name (keys `ACCESS_KEY_ID`, `ACCESS_SECRE
 **remote** key in your store and `property` an optional field of it. Needs the External Secrets Operator serving
 `external-secrets.io/v1` (the render fails naming it otherwise; offline, pass `--api-versions external-secrets.io/v1/ExternalSecret`).
 Exactly one of `s3` (both `accessKeyId.key` and `secretAccessKey.key`) or `google` (`applicationCredentials.key`);
-`google.gkeEnvironment` needs no credential and is refused with it; it requires `objectStore.enabled`. Like the
+It requires `objectStore.enabled`. Like the
 ObjectStore and the Cluster, the ExternalSecret carries `helm.sh/resource-policy: keep`, so the kept Cluster keeps its
 credential after an uninstall.
 
@@ -404,7 +406,7 @@ db:
 ```
 
 The keys, for installers: `db.cloudnativepg.recovery.source.store.enabled`, `.destinationPath`, `.endpointURL`,
-`.s3AddressingStyle`, `.s3.{accessKeyId,secretAccessKey,region}` (Secret references), `.google.{applicationCredentials,gkeEnvironment}`,
+`.s3AddressingStyle`, `.s3.{accessKeyId,secretAccessKey,region}` (Secret references), `.google.applicationCredentials`,
 `.externalSecret.*` (the same option as the archiving store, producing `<clusterName>-recovery-source-credentials`) and
 `.sidecar.checksumsWhenRequired`. The folder inside the bucket stays `recovery.source.serverName`. When the store is enabled,
 `recovery.source.objectStore` defaults to it; naming a different ObjectStore there is refused (naming the store's own name is

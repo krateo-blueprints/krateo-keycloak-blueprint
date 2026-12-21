@@ -114,7 +114,7 @@ db:
         # default. Enabled, the chart renders ONE ExternalSecret <clusterName>-objectstore-credentials (external-secrets.io/v1,
         # creationPolicy Owner, kept like the Cluster) and the ObjectStore references the Secret it produces, so s3.* and
         # google.* above must stay empty (they are for a Secret you supply). `key` is the REMOTE key in the store,
-        # `property` an optional field of it. Exactly one of s3 / google; gkeEnvironment is not used with it.
+        # `property` an optional field of it. Exactly one of s3 / google.
         # The produced Secret has the keys ACCESS_KEY_ID, ACCESS_SECRET_KEY, REGION (s3) or credentials.json (google).
         externalSecret:
           enabled: false
@@ -151,7 +151,6 @@ db:
           applicationCredentials:
             name: ""
             key: ""
-          gkeEnvironment: false            # use the GKE workload identity instead of a key
         # Sidecar setting for stores that reject boto3's default request checksums (the plugin's sidecar ships
         # boto3 1.43, which sends them; Google Cloud Storage's S3 interoperability endpoint is the known case).
         # true renders instanceSidecarConfiguration.env AWS_REQUEST_CHECKSUM_CALCULATION and
@@ -250,7 +249,6 @@ db:
             applicationCredentials:
               name: ""
               key: ""
-            gkeEnvironment: false
           sidecar:
             checksumsWhenRequired: false   # as backup.objectStore.sidecar: for stores that reject boto3's default checksums
       target:                 # at most one; none = recover to the latest archived WAL
