@@ -244,6 +244,12 @@ spec:
       protocolMapper: oidc-group-membership-mapper
       config:
         "claim.name": "groups"
+        # full.path controls the form of the `groups` claim: "false" = bare names ("admins"),
+        # "true" = full paths ("/admins", "/tenants/test"). This standalone example keeps "false".
+        # A Krateo platform install sets it for every client through the realm chart value
+        # `groupsFullPath`, and every consumer of the claim (authn allowedGroups, RBAC Group
+        # subjects, portal group lists) must use the same form. See
+        # https://github.com/krateo-blueprints/krateo-keycloak-realm/blob/main/docs/groups-full-path.md
         "full.path": "false"
         "id.token.claim": "true"
         "access.token.claim": "true"
