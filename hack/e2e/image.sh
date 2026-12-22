@@ -4,7 +4,7 @@
 #   root  - chart defaults: the pinned image, startOptimized true, served at the root
 #   path  - keycloak.http.relativePath=/keycloak: startOptimized false, served under /keycloak
 # Each arm asserts the pod runs the pinned digest, discovery answers 200, the master admin console and login page are
-# served, and the `krateo` theme is listed for login and email in /admin/serverinfo.
+# served, and the `krateo` theme is listed for login, email and account in /admin/serverinfo.
 #
 #   hack/e2e/image.sh            (from the repo root; needs kind, kubectl, helm, jq, curl, python3, docker)
 #
@@ -196,8 +196,10 @@ PY
     if [ "$code" = 200 ]; then
       echo "[$ns] themes.login: $(jq -c '[.themes.login[].name]' "$WK/serverinfo-$ns.json")"
       echo "[$ns] themes.email: $(jq -c '[.themes.email[].name]' "$WK/serverinfo-$ns.json")"
+      echo "[$ns] themes.account: $(jq -c '[.themes.account[].name]' "$WK/serverinfo-$ns.json")"
       jq -e '[.themes.login[].name]|index("krateo")' "$WK/serverinfo-$ns.json" >/dev/null && pass "[$ns] theme krateo listed in themes.login" || fail "[$ns] theme krateo not in themes.login"
       jq -e '[.themes.email[].name]|index("krateo")' "$WK/serverinfo-$ns.json" >/dev/null && pass "[$ns] theme krateo listed in themes.email" || fail "[$ns] theme krateo not in themes.email"
+      jq -e '[.themes.account[].name]|index("krateo")' "$WK/serverinfo-$ns.json" >/dev/null && pass "[$ns] theme krateo listed in themes.account" || fail "[$ns] theme krateo not in themes.account"
     else fail "[$ns] GET /admin/serverinfo -> $code"; fi
   else fail "[$ns] admin token -> $code"; fi
   rm -f "$WK/cred-$ns" "$WK/token-$ns.json" "$WK/hdr-$ns"

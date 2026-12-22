@@ -20,7 +20,7 @@ from pathlib import Path
 import yaml
 
 CHART = Path("helm/keycloak")
-DEFAULT = "ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.1.3@sha256:1a8faeb93c9fe64f9d2560e57175553e789eaf22cc0cced34bc5d342435c8898"
+DEFAULT = "ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.0@sha256:190a5fe9f72e87bc4473b721996df1684cc730717bb9c862b6e00cb7025924a6"
 REL = ["--set", "keycloak.http.relativePath=/keycloak", "--set", "keycloak.hostname=https://portal.example.com/keycloak"]
 
 

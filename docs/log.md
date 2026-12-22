@@ -11,16 +11,24 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## Unreleased — `keycloak.networkPolicy`: who may connect to Keycloak
+## 2026-12-22 — Krateo's second-factor pages, security notices and account page
+
+**keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.0`, pinned by digest: the same Keycloak
+26.8.3 with theme 0.2.0. New in Krateo's look: setting up and using an authenticator app or a security key, "This page has expired", the pages
+for people from another sign-in system, and the account page (a realm uses it with `accountTheme: krateo`). The security notices by email stay off
+until a realm switches the `email` events listener on. An upgrade restarts Keycloak once; the database is not migrated.
+
+## 2026-12-22 — 0.13.0: `keycloak.networkPolicy`, who may connect to Keycloak
 
 **keycloak**: new `keycloak.networkPolicy.{http,https,management}` (default `{}`: nothing rendered, byte-identical render) passes NetworkPolicy peers to `spec.networkPolicy` of the Keycloak CR, narrowing the operator's own policy (a second policy would add nothing). An empty list means every source. An empty peer and an `ipBlock` with a selector are refused. The `proxyHeaders` comment now names the real modes. Checked by `hack/check-network-policy.py` and the kind arm `hack/e2e/network-policy.sh`.
 
-## Unreleased — BREAKING: no ambient credentials; `google.gkeEnvironment` removed
+## 0.12.0 — BREAKING: no ambient credentials; `google.gkeEnvironment` removed
 
 **keycloak**: the chart no longer relies on ambient credentials (a cloud metadata server or node identity).
 `db.cloudnativepg.backup.objectStore.google.gkeEnvironment` and `db.cloudnativepg.recovery.source.store.google.gkeEnvironment` are removed
 from the values (the schema keeps the key only to accept `false`). **Breaking for anyone who set the key to `true`**: it is refused by the template, with a message naming the key and the replacements (the schema keeps the key as a plain boolean, so the message is the same with or without schema validation). `false`, the default of releases up to 0.11.0, is accepted and renders exactly like the key absent, so upgrades carrying old values are unaffected.
 Use `google.applicationCredentials` (a key Secret) or `s3` credentials, both Secret references. Renders that never set the key are unchanged.
+
 ## 2026-12-19 — backups: alert when WAL archiving fails or stops
 
 **keycloak**: `db.cloudnativepg.backup.objectStore.alerts` (`enabled` default false, `interval` 15m, `failureThreshold` 6, `absenceWindow` 15m,
