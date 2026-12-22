@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## Unreleased — `keycloak.update.strategy`
+
+**keycloak**: new `keycloak.update.strategy` (default empty: nothing rendered, so the operator's own default, `RecreateOnImageChange`, applies as before) renders `spec.update.strategy`. `Auto` lets the operator run an `update-compatibility` Job and, when the old and the new server are compatible, leave the change to the StatefulSet's rolling update. The operator chart already grants the operator the rights on Jobs, and the vendored CRD carries `spec.update` for `v2alpha1`. The measurements are in `hack/e2e/update-strategy.sh`.
+
 ## Unreleased — `keycloak.image`: 26.8.3-0.2.1, a better set-up mail
 
 **keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.1`, pinned by digest: the same Keycloak 26.8.3, only the text of the set-up mail changes. The set-up mail fits people an administrator invited and names the authenticator app. Keycloak restarts once on upgrade; the database is not migrated.

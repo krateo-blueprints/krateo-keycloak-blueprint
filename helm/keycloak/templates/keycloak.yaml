@@ -112,6 +112,10 @@ spec:
   {{- $opts = append $opts (dict "name" "metrics-enabled" "value" "true") }}
   {{- end }}
   {{- end }}
+  {{- with (.Values.keycloak.update | default dict).strategy }}
+  update:
+    strategy: {{ . }}
+  {{- end }}
   {{- with .Values.keycloak.startupProbe }}
   startupProbe:
     {{- toYaml . | nindent 4 }}

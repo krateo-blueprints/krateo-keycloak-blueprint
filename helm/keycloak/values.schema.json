@@ -11,6 +11,13 @@
         "hostname": { "type": "string", "pattern": "^https://[^/?#\\s]+(/[^?#\\s]*[^/?#\\s])?$", "description": "Stable external base URL, including the https:// scheme (e.g. https://keycloak.example.com), no trailing slash. Keycloak builds the token issuer from it." },
         "image": { "type": "string", "description": "Keycloak image; defaults to the Krateo Keycloak image pinned by digest. An override must be built with db, health-enabled and metrics-enabled (root path), or set startOptimized: false." },
         "startOptimized": { "type": "boolean", "description": "spec.startOptimized. unset = true for the Krateo image at the root path, false under http.relativePath, unset otherwise. true with http.relativePath is refused." },
+        "update": {
+          "type": "object",
+          "properties": {
+            "strategy": { "type": "string", "enum": ["", "RecreateOnImageChange", "Auto"], "description": "spec.update.strategy. \"\" renders nothing (the operator's default, RecreateOnImageChange); Auto lets the operator decide with an update-compatibility Job whether a rolling update is possible." }
+          },
+          "additionalProperties": false
+        },
         "startupProbe": {
           "type": "object",
           "properties": {

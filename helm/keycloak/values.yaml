@@ -27,6 +27,14 @@ keycloak:
   # (periodSeconds 1, failureThreshold 600, i.e. up to 10 minutes). Raise it on slow nodes when
   # startOptimized is false.
   startupProbe: {}
+  # spec.update: how the operator rolls Keycloak out when the image or the options change.
+  #   strategy "" (the default): nothing is rendered, the operator's own default applies (RecreateOnImageChange: scale to 0, wait, start the new image).
+  #   strategy RecreateOnImageChange: the same, written out.
+  #   strategy Auto: the operator runs a short Job (update-compatibility) that compares the old and the new server; when they are compatible it leaves
+  #     the change to the StatefulSet's rolling update (one instance at a time), otherwise it recreates. Needs the operator to create Jobs (the operator
+  #     chart's Role has it) and to pull the Keycloak image for them.
+  update:
+    strategy: ""
 
   http:
     # For production, terminate TLS at Keycloak with a cert Secret. For an

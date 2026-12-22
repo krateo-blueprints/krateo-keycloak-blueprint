@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+# Kind measurement of keycloak.update.strategy: how long does sign-in stay unanswered when the Keycloak image changes?
+# The keycloak-operator and keycloak charts of THIS working tree plus CloudNativePG; a prober pod inside the cluster reads the realm's
+# discovery document and asks for a token once a second through the Service; each "roll" changes the image with `helm upgrade` and
+# is measured from the prober's log, the watcher's log of the pods and the operator's log.
+#
+#   hack/e2e/update-strategy.sh   (repo root; needs kind, kubectl, helm, jq, python3, docker)
+#
+# Env: OUT (artifact dir, ./out); PHASES (default "a c b d e f", in that order, see below); IMG_A, IMG_B (the two images
+#      of the 26.8.3 phases; default the image of chart 0.14.0 and the working tree's); IMG_OLD_SERVER, IMG_NEW_SERVER (phase e, an
+#      older and a newer server version: default upstream 26.6.3 and 26.8.3).
+# Phases (one stack, run in this order):
+#   a  strategy "" (nothing rendered, the operator's default), 1 instance, 3 rolls
+#   c  strategy Auto set in the SAME helm upgrade as the new image, 1 roll
+#   b  strategy Auto already set, 1 instance, 3 rolls
+#   d  strategy Auto, 2 instances, 2 rolls; a refresh token taken before every roll is used again after it
+#   f  provoke the long wait of the default strategy: the old pod's end held back by a finalizer (60 s; the same under Auto),
+#      and the operator's connection to the API server cut for 20 s while the pod goes
+#   e  a fresh database, Auto, an older server version then a newer one (does it choose to recreate?)
+# Credentials are read in-cluster, kept in the prober pod and never printed.
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+NAME=${CLUSTER_NAME:-kc-update-e2e}
+CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.28.3}
+PREV_CHART_VERSION=${PREV_CHART_VERSION:-0.14.0}
+PHASES=${PHASES:-"a c b d f e"}
+OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
+WK=$(mktemp -d); KCFG=$(mktemp)
+export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
+kc() { kubectl --kubeconfig "$KCFG" "$@"; }
+hm() { helm --kubeconfig "$KCFG" "$@"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+step() { echo; echo "== $(date -u +%H:%M:%SZ) $* =="; }
+FAILS=0
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; FAILS=$((FAILS+1)); }
+NS=keycloak-system
+REG=oci://ghcr.io/krateo-blueprints/charts
+WATCH_PID=
+
+cleanup() {
+  rc=$?
+  echo "== cleanup rc=$rc $(now)"
+  [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null
+  if [ -s "$KCFG" ]; then
+    kc exec -n "$NS" probe -- cat /tmp/probe.log > "$OUT/probe.log" 2>/dev/null
+    kc get pods -A -o wide > "$OUT/pods.txt" 2>&1
+    kc get keycloak -A -o yaml > "$OUT/keycloak-cr.yaml" 2>&1
+    kc -n "$NS" logs deploy/keycloak-operator > "$OUT/keycloak-operator-all.log" 2>&1
+    kind delete cluster --name "$NAME" --kubeconfig "$KCFG" 2>&1 | tail -2
+  fi
+  rm -rf "$KCFG" "$WK"
+}
+trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+
+waitfor() { local t=$1; shift; for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }
+stamp_chart() { rm -rf "$2"; cp -r "$1" "$2" && sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" "$2/Chart.yaml" && rm -f "$2/Chart.yaml.bak"; }
+
+step "kind cluster"
+echo "start $(now); kind $(kind version); helm $(helm version --short)"
+kind get clusters 2>&1 | grep -qx "$NAME" && { echo "cluster $NAME exists, refusing"; exit 3; }
+kind create cluster --name "$NAME" --kubeconfig "$KCFG" --wait 180s || exit 1
+[ "$(kc config current-context)" = "kind-$NAME" ] || { echo "wrong context"; exit 2; }
+
+stamp_chart "$ROOT/helm/keycloak-operator" "$WK/operator"
+stamp_chart "$ROOT/helm/keycloak" "$WK/keycloak"
+IMG_B=${IMG_B:-$(hm show values "$WK/keycloak" | awk '/^  image: /{print $2}')}
+IMG_A=${IMG_A:-$(hm show values "$REG/keycloak" --version "$PREV_CHART_VERSION" | awk '/^  image: /{print $2}')}
+IMG_OLD_SERVER=${IMG_OLD_SERVER:-quay.io/keycloak/keycloak:26.6.3}
+IMG_NEW_SERVER=${IMG_NEW_SERVER:-quay.io/keycloak/keycloak:26.8.3}
+echo "EVIDENCE image A (chart $PREV_CHART_VERSION): $IMG_A"
+echo "EVIDENCE image B (working tree): $IMG_B"
+echo "EVIDENCE operator chart appVersion: $(hm show chart "$WK/operator" | awk '/^appVersion:/{print $2}')"
+
+step "CloudNativePG chart $CNPG_CHART_VERSION"
+hm repo add cnpg https://cloudnative-pg.github.io/charts > "$WK/repo.log" 2>&1 || { cat "$WK/repo.log"; exit 1; }
+hm install cnpg cnpg/cloudnative-pg --version "$CNPG_CHART_VERSION" -n cnpg-system --create-namespace --wait --timeout 8m > "$WK/cnpg.log" 2>&1 \
+  && pass "cloudnative-pg chart $CNPG_CHART_VERSION" || { fail "cloudnative-pg chart"; tail -20 "$WK/cnpg.log"; exit 1; }
+
+step "keycloak-operator chart"
+hm install keycloak-operator "$WK/operator" -n "$NS" --create-namespace --set watchNamespaces="$NS" --set startupProbe.failureThreshold=60 > "$WK/op.log" 2>&1 \
+  && pass "keycloak-operator chart" || { fail "keycloak-operator chart"; tail -20 "$WK/op.log"; exit 1; }
+kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "operator Ready" || { fail "operator not Ready"; exit 1; }
+
+# kc_install <image> <instances> <strategy>
+kc_values() { # prints --set arguments, one per line, for helm
+  printf '%s\n' --set "keycloak.ingress.enabled=false" --set "keycloak.image=$1" --set "keycloak.instances=$2" --set "keycloak.update.strategy=$3"
+}
+CUR_IMG=; CUR_N=; CUR_S=
+kc_helm() { # kc_helm <install|upgrade> <image> <instances> <strategy>
+  local verb=$1; CUR_IMG=$2; CUR_N=$3; CUR_S=$4
+  kc_values "$2" "$3" "$4" | xargs -d '\n' helm --kubeconfig "$KCFG" "$verb" keycloak "$WK/keycloak" -n "$NS" > "$WK/kc-$verb.log" 2>&1
+}
+kc_settled() { # CR Ready, no rolling update, every pod on CUR_IMG and ready
+  kc -n "$NS" get keycloak keycloak -o json | jq -e '[.status.conditions[]?|select(.type=="Ready" and .status=="True")]|length==1 and ([.status.conditions[]?|select(.type=="RollingUpdate" and .status=="True")]|length==0)' >/dev/null || return 1
+  kc -n "$NS" get sts keycloak -o json | jq -e --argjson n "$CUR_N" '.spec.replicas==$n and .status.readyReplicas==$n and .status.updatedReplicas==$n and .status.replicas==$n' >/dev/null || return 1
+  local imgs; imgs=$(kc -n "$NS" get pods -o json | jq -r '[.items[]|select((.metadata.name|test("^keycloak-[0-9]+$")) and .metadata.deletionTimestamp==null)|.spec.containers[0].image]|unique|join(",")')
+  [ "$imgs" = "$CUR_IMG" ]
+}
+
+step "keycloak chart first install: image A, 1 instance, strategy empty"
+kc_helm install "$IMG_A" 1 "" && pass "keycloak chart installed" || { fail "keycloak chart"; tail -20 "$WK/kc-install.log"; exit 1; }
+waitfor 80 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db --timeout=5s && pass "CNPG cluster Ready" || { fail "CNPG not Ready"; exit 1; }
+waitfor 120 kc_settled && pass "Keycloak Ready on image A" || { fail "Keycloak not settled"; kc -n "$NS" get pods,keycloak; exit 1; }
+echo "EVIDENCE the CR renders update: $(kc -n "$NS" get keycloak keycloak -o json | jq -c '.spec.update // "absent"')"
+
+step "prober pod"
+start_probe() {
+  kc -n "$NS" delete pod probe --ignore-not-found --wait=true >/dev/null 2>&1
+  kc -n "$NS" get svc keycloak-service >/dev/null 2>&1 || { fail "no Service keycloak-service"; kc -n "$NS" get svc; exit 1; }
+cat > "$WK/probe.yaml" <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+spec:
+  containers:
+    - name: probe
+      image: alpine:3.21
+      env:
+        - name: KC_USER
+          valueFrom: {secretKeyRef: {name: keycloak-bootstrap-admin, key: username}}
+        - name: KC_PASS
+          valueFrom: {secretKeyRef: {name: keycloak-bootstrap-admin, key: password}}
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          apk add --no-cache curl jq >/dev/null 2>&1 || exit 1
+          U=http://keycloak-service:8080/realms/master
+          : > /tmp/probe.log
+          while true; do
+            t=$(date +%s)
+            d=$(curl -s -m 2 -o /dev/null -w '%{http_code}' $U/.well-known/openid-configuration || true)
+            k=$(curl -s -m 2 -o /dev/null -w '%{http_code}' -d client_id=admin-cli -d grant_type=password --data-urlencode "username=$KC_USER" --data-urlencode "password=$KC_PASS" $U/protocol/openid-connect/token || true)
+            echo "$t ${d:-000} ${k:-000}" >> /tmp/probe.log
+            sleep 1
+          done
+YAML
+kc -n "$NS" apply -f "$WK/probe.yaml" >/dev/null
+waitfor 40 kc -n "$NS" wait --for=condition=Ready pod/probe --timeout=5s && pass "prober running" || { fail "prober not running"; exit 1; }
+  sleep 20
+}
+start_probe
+echo "EVIDENCE prober before any roll: $(kc -n "$NS" exec probe -- sh -c 'tail -n 20 /tmp/probe.log | cut -d" " -f2,3 | sort | uniq -c | tr "\n" ";"')"
+
+# session_take / session_check: a refresh token taken before the roll must still work after it
+session_take() { kc -n "$NS" exec probe -- sh -c 'curl -s -m 5 -d client_id=admin-cli -d grant_type=password --data-urlencode "username=$KC_USER" --data-urlencode "password=$KC_PASS" http://keycloak-service:8080/realms/master/protocol/openid-connect/token | jq -r .refresh_token > /tmp/rt; [ -s /tmp/rt ] && [ "$(cat /tmp/rt)" != null ]'; }
+session_check() { kc -n "$NS" exec probe -- sh -c 'curl -s -m 5 -o /dev/null -w "%{http_code}" -d client_id=admin-cli -d grant_type=refresh_token --data-urlencode "refresh_token=$(cat /tmp/rt)" http://keycloak-service:8080/realms/master/protocol/openid-connect/token'; }
+
+# roll <label> <expect-restart yes|no|any> <image> <instances> <strategy> [hook]   hook: a function started right after the helm upgrade
+ROLL_N=0
+roll() {
+  local label=$1 img=$3 n=$4 strat=$5 hook=${6:-}
+  ROLL_N=$((ROLL_N+1))
+  step "roll $label: image -> ${img##*/}, instances $n, strategy '${strat}'"
+  waitfor 60 kc_settled || { fail "[$label] not settled before the roll"; return 1; }
+  session_take && echo "[$label] a refresh token was taken before the roll" || echo "[$label] no refresh token taken"
+  local w="$OUT/watch-$label.log" t0 tend
+  ( last=; while true; do
+      cur=$(kc -n "$NS" get sts keycloak -o json 2>/dev/null | jq -r '"spec=\(.spec.replicas) status=\(.status.replicas) ready=\(.status.readyReplicas // 0) updated=\(.status.updatedReplicas // 0)"')
+      pods=$(kc -n "$NS" get pods -o json 2>/dev/null | jq -r '[.items[]|select(.metadata.name!="probe")|"\(.metadata.name)/\(.metadata.uid[0:4])/\(if .metadata.deletionTimestamp then "terminating" else .status.phase end)/\(if ([.status.conditions[]?|select(.type=="Ready" and .status=="True")]|length)>0 then "ready" else "notready" end)/\((.spec.containers[0].image|split(":")|last)[0:24])"]|sort|join(" ")')
+      jobs=$(kc -n "$NS" get jobs -o json 2>/dev/null | jq -r '[.items[]|"job:\(.metadata.name)/active=\(.status.active // 0)/ok=\(.status.succeeded // 0)/failed=\(.status.failed // 0)"]|join(" ")')
+      s="$cur | $pods | $jobs"
+      [ "$s" != "$last" ] && echo "$(date +%s) $s" >> "$w"; last=$s
+      for p in $(kc -n "$NS" get pods -o json 2>/dev/null | jq -r '.items[]|select(.metadata.ownerReferences[0].kind=="Job")|.metadata.name'); do
+        kc -n "$NS" logs "$p" > "$WK/jl-$p" 2>/dev/null; [ -s "$WK/jl-$p" ] && cp "$WK/jl-$p" "$OUT/job-$label-$p.log"
+      done
+      sleep 1
+    done ) & WATCH_PID=$!
+  t0=$(date +%s)
+  kc_helm upgrade "$img" "$n" "$strat" || { fail "[$label] helm upgrade"; tail -10 "$WK/kc-upgrade.log"; kill $WATCH_PID 2>/dev/null; WATCH_PID=; return 1; }
+  [ -n "$hook" ] && "$hook" &
+  local HOOK_PID=$!
+  sleep 5
+  local ok=0 i
+  for i in $(seq 1 360); do kc_settled && { sleep 8; kc_settled && { ok=1; break; }; }; sleep 2; done
+  tend=$(date +%s)
+  sleep 15
+  [ -n "$hook" ] && wait "$HOOK_PID" 2>/dev/null
+  kill $WATCH_PID 2>/dev/null; wait $WATCH_PID 2>/dev/null; WATCH_PID=
+  [ "$ok" = 1 ] && pass "[$label] settled on the new image after $((tend-t0)) s" || fail "[$label] not settled after $((tend-t0)) s"
+  echo "[$label] session after the roll: refresh token answers $(session_check)"
+  kc exec -n "$NS" probe -- cat /tmp/probe.log > "$OUT/probe.log" 2>/dev/null
+  kc -n "$NS" logs deploy/keycloak-operator --since-time="$(date -u -d "@$t0" +%Y-%m-%dT%H:%M:%SZ)" > "$OUT/operator-$label.log" 2>&1
+  python3 - "$label" "$t0" "$tend" "$OUT/probe.log" "$w" "$OUT/operator-$label.log" <<'PY'
+import sys, re
+label, t0, tend, probe, watch, oplog = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]
+rows = []
+for l in open(probe):
+    p = l.split()
+    if len(p) == 3 and p[0].isdigit():
+        rows.append((int(p[0]), p[1], p[2]))
+win = [r for r in rows if t0 - 3 <= r[0] <= tend + 20]
+def gaps(col):
+    ok = [r[0] for r in win if r[col] == "200"]
+    bad = [r for r in win if r[col] != "200"]
+    nbad = len(bad)
+    if not bad: return nbad, 0, None, None
+    # longest stretch between two answered requests
+    best = 0; b0 = b1 = None
+    for a, b in zip(ok, ok[1:]):
+        if b - a > best: best, b0, b1 = b - a, a, b
+    return nbad, best, b0, b1
+for name, col in (("discovery", 1), ("token", 2)):
+    n, g, a, b = gaps(col)
+    codes = {}
+    for r in win:
+        codes[r[col]] = codes.get(r[col], 0) + 1
+    print(f"RESULT [{label}] {name}: {n} failed of {len(win)} requests, codes {codes}, longest time between two answers {g} s" + (f" (from +{a-t0} s to +{b-t0} s after the helm upgrade)" if a else ""))
+print(f"RESULT [{label}] helm upgrade to settled: {tend - t0} s")
+print(f"WATCH [{label}] pod and StatefulSet changes (seconds after the helm upgrade):")
+for l in open(watch):
+    t, rest = l.split(" ", 1)
+    print(f"  +{int(t)-t0:4d} s  {rest.rstrip()}")
+keys = re.compile(r"update|strateg|scal|replica|recreat|job|compat|image|rolling|stateful|revision|watch|connect|error|warn", re.I)
+print(f"OPERATOR [{label}] log lines at the turning points:")
+n = 0
+for l in open(oplog):
+    if keys.search(l):
+        print("  " + l.rstrip()[:260]); n += 1
+        if n >= 40: print("  ..."); break
+PY
+  for f in "$OUT"/job-"$label"-*.log; do [ -f "$f" ] && { echo "JOB [$label] log of ${f##*/} (last 12 lines):"; tail -12 "$f" | sed 's/^/  /'; }; done
+  echo "JOB [$label] jobs now: $(kc -n "$NS" get jobs -o json | jq -c '[.items[]|{name:.metadata.name,succeeded:(.status.succeeded//0),failed:(.status.failed//0)}]')"
+}
+
+has() { case " $PHASES " in *" $1 "*) return 0;; *) return 1;; esac; }
+other() { [ "$CUR_IMG" = "$IMG_A" ] && echo "$IMG_B" || echo "$IMG_A"; }
+
+has a && { step "PHASE a: strategy empty, 1 instance, 3 rolls"
+  for i in 1 2 3; do roll "a$i" any "$(other)" 1 ""; done; }
+has c && { step "PHASE c: Auto and the new image in the same upgrade"
+  roll "c1" any "$(other)" 1 Auto
+  echo "EVIDENCE the CR renders update: $(kc -n "$NS" get keycloak keycloak -o json | jq -c '.spec.update // "absent"')"; }
+has b && { step "PHASE b: Auto already set, 1 instance, 3 rolls"
+  for i in 1 2 3; do roll "b$i" any "$(other)" 1 Auto; done; }
+has d && { step "PHASE d: Auto, 2 instances"
+  roll "d0-scale" any "$CUR_IMG" 2 Auto
+  for i in 1 2; do roll "d$i" any "$(other)" 2 Auto; done
+  roll "d-back" any "$CUR_IMG" 1 Auto; }
+
+hold_finalizer() { # the end of keycloak-0 is held for $HOLD s by a finalizer
+  kc -n "$NS" patch pod keycloak-0 --type merge -p '{"metadata":{"finalizers":["test.example.com/hold"]}}' >/dev/null 2>&1
+  local t=0
+  until kc -n "$NS" get pod keycloak-0 -o json 2>/dev/null | jq -e '.metadata.deletionTimestamp' >/dev/null 2>&1; do sleep 1; t=$((t+1)); [ $t -gt 300 ] && return; done
+  echo "HOOK the old pod is terminating at $(date +%s); held for ${HOLD}s"
+  sleep "$HOLD"
+  kc -n "$NS" patch pod keycloak-0 --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
+  echo "HOOK finalizer removed at $(date +%s)"
+}
+cut_operator() { # the operator may not reach the API server for $CUT s once the old pod is terminating
+  local t=0
+  until kc -n "$NS" get pod keycloak-0 -o json 2>/dev/null | jq -e '.metadata.deletionTimestamp' >/dev/null 2>&1; do sleep 0.5; t=$((t+1)); [ $t -gt 600 ] && return; done
+  kc -n "$NS" apply -f - >/dev/null <<'YAML'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cut-operator
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: keycloak-operator
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+YAML
+  echo "HOOK operator cut off at $(date +%s)"
+  sleep "$CUT"
+  kc -n "$NS" delete networkpolicy cut-operator >/dev/null 2>&1
+  echo "HOOK operator connection back at $(date +%s)"
+}
+has f && { step "PHASE f: provoke the long wait of the default strategy"
+  HOLD=60; roll "f1-hold60-default" any "$(other)" 1 "" hold_finalizer
+  HOLD=60; roll "f2-hold60-auto" any "$(other)" 1 Auto hold_finalizer
+  CUT=20; roll "f3-cut20-default" any "$(other)" 1 "" cut_operator
+  CUT=60; roll "f4-cut60-default" any "$(other)" 1 "" cut_operator
+  kc -n "$NS" get networkpolicy cut-operator >/dev/null 2>&1 && kc -n "$NS" delete networkpolicy cut-operator >/dev/null 2>&1; }
+
+has e && { step "PHASE e: a fresh database, Auto, an older server version then a newer one"
+  hm uninstall keycloak -n "$NS" --wait > "$WK/un.log" 2>&1; kc -n "$NS" delete pvc --all --wait=false >/dev/null 2>&1; sleep 20
+  kc_helm install "$IMG_OLD_SERVER" 1 Auto && pass "installed on ${IMG_OLD_SERVER##*/}" || { fail "install old server"; tail -10 "$WK/kc-install.log"; }
+  waitfor 80 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db --timeout=5s
+  waitfor 180 kc_settled && pass "Keycloak Ready on ${IMG_OLD_SERVER##*/}" || { fail "old server not settled"; kc -n "$NS" get pods,keycloak; }
+  start_probe
+  roll "e1-minor-26.6-to-26.8" any "$IMG_NEW_SERVER" 1 Auto; }
+
+echo; echo "SUMMARY FAILS=$FAILS"
+exit "$FAILS"
