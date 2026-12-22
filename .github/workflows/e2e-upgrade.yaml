@@ -1,6 +1,7 @@
 name: e2e-upgrade
 
-# Kind end-to-end of a Keycloak UPGRADE (hack/e2e/upgrade.sh): the RELEASED blueprint charts (0.14.0, operator 26.8.3) are installed
+# Kind end-to-end of a Keycloak UPGRADE (hack/e2e/upgrade.sh): the RELEASED blueprint charts are installed, from BOTH starting points as a matrix: 0.14.0 (the last release: operator 26.8.3
+# stays, the server image moves) and 0.9.0 (the operator itself moves, 26.6.3 -> 26.8.3, a hard check there). They are installed
 # with CloudNativePG, cert-manager, the barman-cloud plugin and RustFS, state is seeded, then both charts of the working tree are
 # helm-upgraded over it and the data, the policy, the sessions and the backups are read back; then the pre-upgrade point is restored
 # side by side (the documented rollback). Its own workflow: a different stack and time budget from e2e and e2e-backups.
@@ -24,8 +25,17 @@ permissions:
 
 jobs:
   e2e-upgrade:
+    name: e2e-upgrade (from ${{ matrix.prev }})
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - prev: "0.14.0"
+            require_operator_change: "0"
+          - prev: "0.9.0"
+            require_operator_change: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -41,13 +51,15 @@ jobs:
         env:
           OUT: ${{ runner.temp }}/out
           TARGET_IMAGE: ${{ inputs.target_image }}
+          PREV_CHART_VERSION: ${{ matrix.prev }}
+          REQUIRE_OPERATOR_CHANGE: ${{ matrix.require_operator_change }}
         run: hack/e2e/upgrade.sh 2>&1 | tee "${RUNNER_TEMP}/e2e-upgrade.log"; exit "${PIPESTATUS[0]}"
 
       - name: Summary (verdicts and row evidence only)
         if: always()
         run: |
           {
-            echo '### Keycloak upgrade end-to-end (released 0.14.0 -> working tree)'
+            echo '### Keycloak upgrade end-to-end (released ${{ matrix.prev }} -> working tree)'
             echo '```'
             grep -hE '^PASS |^FAIL |^CHECK |^EVIDENCE |^NOTE |^SUMMARY |^ROLLBACK-RECIPE ' "${RUNNER_TEMP}/e2e-upgrade.log" 2>/dev/null || echo "no log"
             echo '```'
@@ -56,6 +68,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: e2e-upgrade
+          name: e2e-upgrade-from-${{ matrix.prev }}
           path: ${{ runner.temp }}/out
           if-no-files-found: warn
