@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Kind end-to-end of a Keycloak UPGRADE: the RELEASED stack (blueprint charts 0.9.0 from oci://ghcr.io/krateo-blueprints/charts:
-# operator 26.6.3, Keycloak 26.6.3-0.1.2) is installed with CloudNativePG, cert-manager, the barman-cloud plugin and an in-cluster
+# Kind end-to-end of a Keycloak UPGRADE: the RELEASED stack (blueprint charts 0.14.0 from oci://ghcr.io/krateo-blueprints/charts:
+# operator 26.8.3, Keycloak 26.8.3-0.2.0) is installed with CloudNativePG, cert-manager, the barman-cloud plugin and an in-cluster
 # S3-compatible store (RustFS), object-store backups ENABLED; state is seeded; then BOTH charts are upgraded from THIS working tree
 # with `helm upgrade` (operator first, then keycloak; explicit values, never --reuse-values) and everything is read back.
 #
@@ -18,14 +18,14 @@
 # test is that DATA SURVIVES A SERVER UPGRADE, not the KOG. The KOG writes the same objects through the same API.
 #
 #   hack/e2e/upgrade.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
-# Env: OUT (artifact dir, ./out); PREV_CHART_VERSION (0.9.0); TARGET_IMAGE (default: the working tree chart's keycloak.image);
+# Env: OUT (artifact dir, ./out); PREV_CHART_VERSION (0.14.0); TARGET_IMAGE (default: the working tree chart's keycloak.image);
 #      PREV_IMAGE (default: the released chart's keycloak.image); CNPG_CHART_VERSION (0.29.1).
 # Credentials are generated, kept in files of mode 600 and never printed.
 # Output: PASS/FAIL/CHECK/EVIDENCE lines, then SUMMARY FAILS=n. Exit status: the number of FAILed lines (non-zero on a setup error).
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${CLUSTER_NAME:-kc-upgrade-e2e}
-PREV_CHART_VERSION=${PREV_CHART_VERSION:-0.9.0}
+PREV_CHART_VERSION=${PREV_CHART_VERSION:-0.14.0}
 CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.29.1}          # CloudNativePG 1.30.1
 PLUGIN_CHART_VERSION=${PLUGIN_CHART_VERSION:-0.9.0}       # plugin-barman-cloud Helm chart (appVersion v0.16.0)
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.4}
@@ -340,7 +340,7 @@ hm upgrade keycloak-operator "$REG/keycloak-operator" --version "$PREV_CHART_VER
 kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "downgraded operator rollout complete" || die "operator downgrade rollout"
 OPIMG=$(kc -n "$NS" get deploy keycloak-operator -o jsonpath='{.spec.template.spec.containers[0].image}'); echo "EVIDENCE operator after the downgrade: $OPIMG"
 case "$OPIMG" in *":$PREV_OP") pass "operator runs $PREV_OP again";; *) fail "operator image $OPIMG, want $PREV_OP";; esac
-# CRDs are cluster-scoped and the 0.9.0 chart ships two; report exactly what is left (a finding for the recipe, not an assertion)
+# CRDs are cluster-scoped and the released chart ships two; report exactly what is left (a finding for the recipe, not an assertion)
 for crd in keycloaks keycloakrealmimports keycloakoidcclients keycloaksamlclients; do
   if kc get crd $crd.k8s.keycloak.org >/dev/null 2>&1; then
     echo "EVIDENCE CRD $crd.k8s.keycloak.org after the downgrade: present, served versions $(kc get crd $crd.k8s.keycloak.org -o jsonpath='{.spec.versions[*].name}'), schemaFields new-in-$TARGET_OP: schedulingGroup=$(kc get crd $crd.k8s.keycloak.org -o json | jq '[..|objects|select(has("schedulingGroup"))]|length>0')"
@@ -348,7 +348,7 @@ for crd in keycloaks keycloakrealmimports keycloakoidcclients keycloaksamlclient
 done
 sleep 20
 R=$(kc -n "$NS" get pod -l app.kubernetes.io/name=keycloak-operator -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')
-[ "$R" = 0 ] && check 0 "the 26.6.3 operator runs next to the CRDs the downgrade left (no restart)" || check 1 "the old operator restarted $R times against the CRDs left by the downgrade"
+[ "$R" = 0 ] && check 0 "the previous release's operator runs next to the CRDs the downgrade left (no restart)" || check 1 "the old operator restarted $R times against the CRDs left by the downgrade"
 hm upgrade keycloak "$REG/keycloak" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/values.yaml" -f "$WK/ondemand.yaml" -f "$WK/rollback-values.yaml" > "$WK/kc3.log" 2>&1 \
   && pass "helm upgrade keycloak back to the released $PREV_CHART_VERSION with recovery.* and serve: recovery" || { tail -20 "$WK/kc3.log"; die "keycloak chart rollback upgrade"; }
 waitfor 240 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && check 0 "the recovery Cluster is Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
