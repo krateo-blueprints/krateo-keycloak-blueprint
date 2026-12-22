@@ -1,16 +1,10 @@
 # Resolve every chart and image reference in this repository against its registry.
 #
-# WHY THIS EXISTS. Four separate outages in this platform were the same defect: a pinned
-# chart or image that resolved to nothing. Each surfaced 30-45 minutes into a live cluster
-# rebuild — as an opaque ImagePullBackOff, or worse, as a Composition reporting Ready=True
-# while deploying nothing at all. Each would have taken seconds to catch here.
-#
-# It is deliberately a LIVE check against the registry, not a lint. The failure mode being
-# guarded is "this version was never published", which no amount of local validation sees.
-#
-# Anonymous by design: the child's kubelet and core-provider pull WITHOUT credentials, so
-# resolving anonymously tests what they will actually experience. A chart that resolves for
-# a logged-in maintainer but 404s anonymously is still broken in production.
+# The check itself is the organisation's shared reusable workflow; this file only decides when it
+# runs. It is a LIVE check, not a lint: the failure it guards is "this version was never published",
+# which no local validation sees. It resolves ANONYMOUSLY on purpose, because the child's kubelet and
+# core-provider pull without credentials, so it tests what they experience. The weekly run catches
+# a package deleted or made private long after the last commit.
 
 name: preflight-refs
 
@@ -18,8 +12,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # Registries change under us — a package can be deleted or made private long after the
-  # last commit. A weekly run catches that without anyone touching the repo.
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -29,11 +21,4 @@ permissions:
 
 jobs:
   preflight:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Resolve every chart and image reference
-        run: python3 hack/preflight-refs.py .
+    uses: krateo-platformops/.github/.github/workflows/preflight-refs.yaml@e9744010ee91fc48fd86c6edac9334648629186a # 3.13.0
