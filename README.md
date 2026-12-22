@@ -111,23 +111,37 @@ instance on a bigger volume); plan for that before it is full.
 
 **A separate WAL volume** (`db.cloudnativepg.walStorage`, off by default): `walStorage: {size: 2Gi, storageClass: ""}` gives `pg_wal` its own PVC
 (CNPG's `spec.walStorage`), so a full WAL cannot fill the data volume and the other way round. `storageClass` is optional and needs `size`.
-CloudNativePG's rules: it can be added to a **running** cluster (see the measured behaviour below) and it can **never be removed** from an existing
-cluster again; the chart cannot undo that either, so decide before you add it. It applies to the restored Cluster of `db.cloudnativepg.recovery` too.
-The kind end-to-end `hack/e2e/wal-storage.sh` (workflow `e2e-wal-storage`) measures it on CloudNativePG 1.29.1: a new cluster with the WAL volume, the
-volume added to a running cluster with data (whether the instance restarts, how long, that every row is still there), and taking it away again;
-the numbers are in the run's summary.
+It applies to the restored Cluster of `db.cloudnativepg.recovery` too. Measured by `hack/e2e/wal-storage.sh` on CloudNativePG 1.29.1 (kind, one instance, 200,000 rows in the database):
 
-**Is `wal_keep_size = 512MB` sensible?** It protects standbys that fall behind (CloudNativePG's documentation: it is the way to keep a standby from
-falling out of sync when there are no replication slots or archive). With one instance there is no standby, so on `1Gi` it only takes space.
-CloudNativePG gives no number for a single instance; it says the retention is the operator's own duty to plan. With more than one instance keep
-it, or use `replicationSlots.highAvailability`. This chart does not yet expose PostgreSQL parameters; a `db.cloudnativepg.postgresql.parameters`
-passthrough (so a single instance can lower `wal_keep_size`) is a separate, small change.
+- **Adding it to a running cluster is accepted, and it restarts the database.** CNPG recreates the instance with the new volume: the database
+  was away for **19 s at the longest** (a query every second; 17 failed attempts), 31 s until the cluster was healthy again. **Sign-ins fail during
+  that time, so plan it** (a quiet moment, or more than one instance). All 200,000 rows and their checksum were unchanged, and `pg_wal`
+  was afterwards a symlink into the new volume.
+- **Taking it away again is refused:** CNPG answers `walStorage cannot be disabled once configured`. The Cluster stays as it was. **Every later
+  `helm upgrade` that leaves `walStorage.size` empty fails with that message until the setting is back.** Decide before you add it.
+- **Raising `storage.size` on a StorageClass that cannot expand is accepted and does nothing:** on kind's default class
+  (`allowVolumeExpansion: false`) the Cluster took 2Gi and the PVC stayed at 1Gi. After every raise, check
+  `kubectl get pvc -l cnpg.io/cluster=<name> -o custom-columns=NAME:.metadata.name,REQUEST:.spec.resources.requests.storage,CAPACITY:.status.capacity.storage`.
+- **The WAL on a young database:** `wal_keep_size = 512MB`, `max_wal_size = 1GB`, `min_wal_size = 80MB`; `pg_wal` held 33 MB and 2 files, so
+  it grows toward about 1.5 GB (512MB kept plus what a checkpoint cycle needs), and more while archiving fails.
 
-**A bigger default for new installations only.** Raising the default `storage.size` would also resize an existing installation on its next upgrade
-without `--reuse-values` (an irreversible resize, and an error where the class cannot expand). The way to avoid it is a `lookup` of the
-existing Cluster: if it exists, render its current size, otherwise the new default. `lookup` returns nothing under `helm template`, `--dry-run`
-and GitOps renderers, so there the new default would apply: those installations keep the size in their own values (the documentation would say
-so). Recommended as a follow-up with its own gate; not done here.
+**What to start with.** Keycloak's event table is the part that grows (login events are kept for the retention you set, for example 730 days).
+Synthetic rows shaped like it (a login event with a 200-byte JSON detail and the realm and time index) measured **550 bytes a row on disk and 662 bytes of
+WAL a row**; the database before any event is about 9 MB. At that size, kept for 730 days:
+
+| events a day | rows and index after 730 days |
+|---|---|
+| 100 | 38 MB |
+| 1,000 | 382 MB |
+| 10,000 | 3.8 GB |
+| 100,000 | 38 GB |
+
+(Your events differ in size; measure `pg_total_relation_size('event_entity')`.) So: for up to about 1,000 events a day, a **5Gi data volume plus a
+3Gi `walStorage`** is a comfortable start; for about 10,000 a day, **10Gi plus 3Gi**; always on a StorageClass with `allowVolumeExpansion: true`.
+The 3Gi WAL volume is twice the roughly 1.5 GB the WAL reaches by itself; if archiving is on and may be down for a long time, make it larger.
+
+`wal_keep_size` protects standbys that fall behind; with one instance there is none, so there it only takes space. This chart does not expose
+PostgreSQL's parameters, so plan the room for it.
 
 ## Backups and point-in-time restore (CNPG database)
 

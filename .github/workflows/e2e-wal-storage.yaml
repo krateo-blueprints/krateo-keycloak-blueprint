@@ -1,9 +1,8 @@
 name: e2e-wal-storage
 
-# Kind end-to-end of keycloak.networkPolicy (hack/e2e/wal-storage.sh): keycloak-operator and keycloak charts from the working tree
-# plus CloudNativePG, plain client pods in Keycloak's own namespace and in two others. Control that kind's network plugin enforces
-# NetworkPolicy; default (open); lists set (listed caller and scraper let in, the others time out, restart, 2 instances find each
-# other); list emptied (the others are let in again). No secrets: nothing is read from the cluster but pod IPs and status.
+# Kind end-to-end of db.cloudnativepg.walStorage (hack/e2e/wal-storage.sh): CloudNativePG and the Cluster the chart renders. A new
+# cluster with the WAL volume; adding it to a running cluster with data (what CNPG does, how long the database is away, whether the data stays);
+# taking it away again (CNPG's answer is recorded); the database's WAL settings; the size of event rows; growing a volume. No secrets.
 on:
   pull_request:
     paths:
@@ -18,7 +17,7 @@ permissions:
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -39,9 +38,9 @@ jobs:
         if: always()
         run: |
           {
-            echo '### keycloak.networkPolicy end-to-end'
+            echo '### db.cloudnativepg.walStorage end-to-end (FACT lines are the measured result)'
             echo '```'
-            grep -hE '^PASS |^FAIL |^RESULT |^network plugin|^operator policy' "${RUNNER_TEMP}/e2e.log" 2>/dev/null || echo "no log"
+            grep -hE '^PASS |^FAIL |^FACT |^RESULT ' "${RUNNER_TEMP}/e2e.log" 2>/dev/null || echo "no log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

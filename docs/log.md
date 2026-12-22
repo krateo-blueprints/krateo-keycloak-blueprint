@@ -13,7 +13,7 @@ Curated history; release notes live in GitHub Releases.
 
 ## Unreleased — `db.cloudnativepg.walStorage` and a guide to the database volume
 
-**keycloak**: new `db.cloudnativepg.walStorage.{size,storageClass}` (default empty: nothing rendered) renders CNPG's `spec.walStorage` on the Cluster and the restored Cluster, so a full WAL cannot fill the data volume. `storageClass` without `size` is refused. CloudNativePG cannot remove the volume again once it is added. The README gains "How big the database volume should be": what the kept WAL takes (CNPG's `wal_keep_size` default is 512MB), how to see the volume fill, how to enlarge it, whether the default size and `wal_keep_size` make sense, and a recommendation for a larger default on new installations only. Checked by `hack/check-wal-storage.py` (lint) and the kind arm `hack/e2e/wal-storage.sh`.
+**keycloak**: new `db.cloudnativepg.walStorage.{size,storageClass}` (default empty: nothing rendered) renders CNPG's `spec.walStorage` on the Cluster and the restored Cluster, so a full WAL cannot fill the data volume. `storageClass` without `size` is refused. CloudNativePG cannot remove the volume again once it is added. The README gains "How big the database volume should be": what the kept WAL takes (CNPG's `wal_keep_size` default is 512MB), how to see the volume fill, how to enlarge it, and what to start with, with measured numbers. Checked by `hack/check-wal-storage.py` (lint) and the kind arm `hack/e2e/wal-storage.sh`.
 
 ## 2026-12-22 — Krateo's second-factor pages, security notices and account page
 
