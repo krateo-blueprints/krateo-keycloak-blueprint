@@ -81,6 +81,9 @@ step "keycloak-operator chart"
 hm install keycloak-operator "$WK/operator" -n "$NS" --create-namespace --set watchNamespaces="$NS" --set startupProbe.failureThreshold=60 > "$WK/op.log" 2>&1 \
   && pass "keycloak-operator chart" || { fail "keycloak-operator chart"; tail -20 "$WK/op.log"; exit 1; }
 kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "operator Ready" || { fail "operator not Ready"; exit 1; }
+# Measurement only: the operator logs nothing at INFO while it rolls Keycloak, so its own packages log at DEBUG for these runs.
+kc -n "$NS" set env deploy/keycloak-operator QUARKUS_LOG_CATEGORY__ORG_KEYCLOAK_OPERATOR__LEVEL=DEBUG >/dev/null \
+  && kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "operator Ready with DEBUG logging of org.keycloak.operator" || { fail "operator DEBUG logging"; exit 1; }
 
 # kc_install <image> <instances> <strategy>
 kc_values() { # prints --set arguments, one per line, for helm
@@ -218,7 +221,7 @@ n = 0
 for l in open(oplog):
     if keys.search(l):
         print("  " + l.rstrip()[:260]); n += 1
-        if n >= 40: print("  ..."); break
+        if n >= 70: print("  ..."); break
 PY
   for f in "$OUT"/job-"$label"-*.log; do [ -f "$f" ] && { echo "JOB [$label] log of ${f##*/} (last 12 lines):"; tail -12 "$f" | sed 's/^/  /'; }; done
   echo "JOB [$label] jobs now: $(kc -n "$NS" get jobs -o json | jq -c '[.items[]|{name:.metadata.name,succeeded:(.status.succeeded//0),failed:(.status.failed//0)}]')"
