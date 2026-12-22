@@ -127,7 +127,7 @@ It applies to the restored Cluster of `db.cloudnativepg.recovery` too. Measured 
 
 **What to start with.** Keycloak's event table is the part that grows (login events are kept for the retention you set, for example 730 days).
 Synthetic rows shaped like it (a login event with a 200-byte JSON detail and the realm and time index) measured **550 bytes a row on disk and 662 bytes of
-WAL a row**; the database before any event is about 9 MB. At that size, kept for 730 days:
+WAL a row**; the database before any event is about 7 MB. At that size, kept for 730 days:
 
 | events a day | rows and index after 730 days |
 |---|---|

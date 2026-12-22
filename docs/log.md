@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## Unreleased — `keycloak.image`: 26.8.3-0.2.1, a better set-up mail
+
+**keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.1`, pinned by digest: the same Keycloak 26.8.3, only the text of the set-up mail changes. The set-up mail fits people an administrator invited and names the authenticator app. Keycloak restarts once on upgrade; the database is not migrated.
+
 ## Unreleased — `db.cloudnativepg.walStorage` and a guide to the database volume
 
 **keycloak**: new `db.cloudnativepg.walStorage.{size,storageClass}` (default empty: nothing rendered) renders CNPG's `spec.walStorage` on the Cluster and the restored Cluster, so a full WAL cannot fill the data volume. `storageClass` without `size` is refused. CloudNativePG cannot remove the volume again once it is added. The README gains "How big the database volume should be": what the kept WAL takes (CNPG's `wal_keep_size` default is 512MB), how to see the volume fill, how to enlarge it, and what to start with, with measured numbers. Checked by `hack/check-wal-storage.py` (lint) and the kind arm `hack/e2e/wal-storage.sh`.
