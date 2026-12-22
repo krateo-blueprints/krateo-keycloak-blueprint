@@ -13,7 +13,7 @@ Curated history; release notes live in GitHub Releases.
 
 ## Unreleased — `keycloak.networkPolicy`: who may connect to Keycloak
 
-**keycloak**: new `keycloak.networkPolicy.{http,https,management}` (default `{}`: nothing rendered, the render is byte-identical to before) passes lists of standard NetworkPolicy peers to `spec.networkPolicy` of the Keycloak CR, i.e. narrows the operator's own NetworkPolicy. Why: with `proxyHeaders: xforwarded`, any pod that can reach Keycloak can forge the forwarded address that ends up in its sign-in events; a second policy from this chart would change nothing (policies only add), so the operator's is narrowed. Refused at render, naming the key: an empty peer and an `ipBlock` combined with a selector; the schema is closed with bounds. An empty list means every source. Also corrects the comment above `proxyHeaders` (the modes are `""`, `forwarded`, `xforwarded`). Checked by `hack/check-network-policy.py` and the kind arm `hack/e2e/network-policy.sh` (real operator, a client in Keycloak's own namespace and in another one, refused by timeout, allowed again after the list is emptied).
+**keycloak**: new `keycloak.networkPolicy.{http,https,management}` (default `{}`: nothing rendered, byte-identical render) passes NetworkPolicy peers to `spec.networkPolicy` of the Keycloak CR, narrowing the operator's own policy (a second policy would add nothing). An empty list means every source. An empty peer and an `ipBlock` with a selector are refused. The `proxyHeaders` comment now names the real modes. Checked by `hack/check-network-policy.py` and the kind arm `hack/e2e/network-policy.sh`.
 
 ## Unreleased — BREAKING: no ambient credentials; `google.gkeEnvironment` removed
 

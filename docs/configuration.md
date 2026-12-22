@@ -70,15 +70,15 @@ keycloak:
   combined with a selector (use two peers). The schema is closed: unknown fields are refused. The `podSelector` and `namespaceSelector` of one peer are combined with AND.
 - **List the gateway AND every in-cluster caller in `http` before setting anything.** A caller that is missing loses its access, and for the sign-in path
   that means no sign-in. Callers to look for: whatever serves the public address (the gateway), the components that sign in or call the admin API from
-  inside the cluster (an operator or controller reading the admin API, the component that mints a token for it, a service that fetches the discovery document or the
-  signing keys), and the clients of any in-cluster URL you configured. Pod labels and namespaces differ per installation; read them from the pods.
+  inside the cluster, a service that fetches the discovery document or the signing keys, and the clients of any in-cluster URL you configured.
+  If objects are managed through a provider that delegates calls to another component (keycloak-config-kog does this through snowplow's RESTActions),
+  that component is a caller too, and so is the External Secrets Operator that fetches the provider's token. A RESTAction somebody writes themselves that calls
+  Keycloak is sent by snowplow's pods as well. Pod labels and namespaces differ per installation; read them from the pods.
 - Metrics and health scrapers use the **management** port (9000); list them under `management`. The kubelet's probes are not blocked by NetworkPolicy in common plugins.
 - The policy covers only the Keycloak pods, not the database: the database's port 5432 stays reachable as before (backup and restore jobs depend on it).
-- A RESTAction that somebody writes themselves and that calls Keycloak inside the cluster is sent by snowplow's pods; it fails while the restriction is on unless those pods are on the `http` list. The RESTActions we ship do not call Keycloak.
 - The operator keeps the Keycloak pods able to reach each other (clustering) whatever the lists say.
 - The policy is only enforced if the cluster's network plugin implements NetworkPolicy; on one that does not, setting it has no effect.
-- What Keycloak records as the address in its events is the address the headers say, not an authenticated identity; restricting who can connect is what
-  makes the gateway the only source of those headers.
+- The restriction leaves only the listed callers able to set those headers. For the address Keycloak records in its events to be right, the gateway must also replace `X-Forwarded-For` with the address it has verified itself; a gateway that passes on what the client sent passes on a forged value.
 
 ## Database (`db.*`)
 
