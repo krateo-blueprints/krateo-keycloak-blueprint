@@ -18,7 +18,7 @@
 # test is that DATA SURVIVES A SERVER UPGRADE, not the KOG. The KOG writes the same objects through the same API.
 #
 #   hack/e2e/upgrade.sh   (repo root; needs kind, kubectl, helm, jq, curl, python3)
-# Env: OUT (artifact dir, ./out); PREV_CHART_VERSION (0.14.0); TARGET_IMAGE (default: the working tree chart's keycloak.image);
+# Env: OUT (artifact dir, ./out); PREV_CHART_VERSION (0.14.0; CI also runs 0.9.0); REQUIRE_OPERATOR_CHANGE (1 = the operator version must change, a hard check; the 0.9.0 leg); TARGET_IMAGE (default: the working tree chart's keycloak.image);
 #      PREV_IMAGE (default: the released chart's keycloak.image); CNPG_CHART_VERSION (0.29.1).
 # Credentials are generated, kept in files of mode 600 and never printed.
 # Output: PASS/FAIL/CHECK/EVIDENCE lines, then SUMMARY FAILS=n. Exit status: the number of FAILed lines (non-zero on a setup error).
@@ -131,7 +131,7 @@ TARGET_OP=$(awk '/^appVersion:/{print $2}' "$WK/operator/Chart.yaml" | tr -d '"'
 echo "EVIDENCE released: charts $PREV_CHART_VERSION, operator $PREV_OP, server image $PREV_IMAGE (Keycloak $PREV_VER)"
 echo "EVIDENCE target:   working tree charts, operator $TARGET_OP, server image $TARGET_IMAGE (Keycloak $TARGET_VER)"
 case "$PREV_IMAGE$TARGET_IMAGE" in *@sha256:*@sha256:*) pass "both images are tag@digest";; *) fail "an image is not pinned by digest"; exit 1;; esac
-[ "$PREV_OP" != "$TARGET_OP" ] && pass "the operator version changes ($PREV_OP -> $TARGET_OP)" || echo "EVIDENCE the operator version does not change ($PREV_OP): this upgrade moves the server image and the charts, not the operator"
+[ "$PREV_OP" != "$TARGET_OP" ] && pass "the operator version changes ($PREV_OP -> $TARGET_OP)" || { [ "${REQUIRE_OPERATOR_CHANGE:-0}" = 1 ] && fail "operator version does not change ($PREV_OP) and this leg requires it to" || echo "EVIDENCE the operator version does not change ($PREV_OP): this upgrade moves the server image and the charts, not the operator"; }
 [ "$PREV_IMAGE" != "$TARGET_IMAGE" ] && echo "EVIDENCE the server image changes too" || echo "NOTE the server image is unchanged: this run tests the operator upgrade alone"
 
 # Values are the SAME for the install and the upgrade (explicit, not --reuse-values); only the keys in both charts' schemas.
