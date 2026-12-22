@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## Unreleased — `keycloak.networkPolicy`: who may connect to Keycloak
+
+**keycloak**: new `keycloak.networkPolicy.{http,https,management}` (default `{}`: nothing rendered, byte-identical render) passes NetworkPolicy peers to `spec.networkPolicy` of the Keycloak CR, narrowing the operator's own policy (a second policy would add nothing). An empty list means every source. An empty peer and an `ipBlock` with a selector are refused. The `proxyHeaders` comment now names the real modes. Checked by `hack/check-network-policy.py` and the kind arm `hack/e2e/network-policy.sh`.
+
 ## Unreleased — BREAKING: no ambient credentials; `google.gkeEnvironment` removed
 
 **keycloak**: the chart no longer relies on ambient credentials (a cloud metadata server or node identity).

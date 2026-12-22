@@ -50,6 +50,289 @@
           }
         },
         "proxyHeaders": { "type": "string", "enum": ["", "forwarded", "xforwarded"] },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Who may connect to the Keycloak pods, through the operator's own NetworkPolicy (spec.networkPolicy of the Keycloak CR). Default {}: nothing rendered. An empty or absent list means every source. Needs a network plugin that enforces NetworkPolicy.",
+          "properties": {
+            "http": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "description": "A standard Kubernetes NetworkPolicyPeer: ipBlock, or namespaceSelector and/or podSelector. An empty peer is refused (Kubernetes reads it as every source), and so is ipBlock together with a selector.",
+                "properties": {
+                  "ipBlock": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["cidr"],
+                    "properties": {
+                      "cidr": {"type": "string", "maxLength": 43},
+                      "except": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {"type": "string", "maxLength": 43}
+                      }
+                    }
+                  },
+                  "namespaceSelector": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A Kubernetes label selector. {} selects everything (all pods of the policy's namespace, or all namespaces).",
+                    "properties": {
+                      "matchLabels": {
+                        "type": "object",
+                        "maxProperties": 32,
+                        "additionalProperties": {"type": "string", "maxLength": 63}
+                      },
+                      "matchExpressions": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["key", "operator"],
+                          "properties": {
+                            "key": {"type": "string", "maxLength": 317},
+                            "operator": {
+                              "type": "string",
+                              "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+                            },
+                            "values": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {"type": "string", "maxLength": 63}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "podSelector": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A Kubernetes label selector. {} selects everything (all pods of the policy's namespace, or all namespaces).",
+                    "properties": {
+                      "matchLabels": {
+                        "type": "object",
+                        "maxProperties": 32,
+                        "additionalProperties": {"type": "string", "maxLength": 63}
+                      },
+                      "matchExpressions": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["key", "operator"],
+                          "properties": {
+                            "key": {"type": "string", "maxLength": 317},
+                            "operator": {
+                              "type": "string",
+                              "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+                            },
+                            "values": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {"type": "string", "maxLength": 63}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "description": "Sources allowed to the http port (8080)."
+            },
+            "https": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "description": "A standard Kubernetes NetworkPolicyPeer: ipBlock, or namespaceSelector and/or podSelector. An empty peer is refused (Kubernetes reads it as every source), and so is ipBlock together with a selector.",
+                "properties": {
+                  "ipBlock": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["cidr"],
+                    "properties": {
+                      "cidr": {"type": "string", "maxLength": 43},
+                      "except": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {"type": "string", "maxLength": 43}
+                      }
+                    }
+                  },
+                  "namespaceSelector": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A Kubernetes label selector. {} selects everything (all pods of the policy's namespace, or all namespaces).",
+                    "properties": {
+                      "matchLabels": {
+                        "type": "object",
+                        "maxProperties": 32,
+                        "additionalProperties": {"type": "string", "maxLength": 63}
+                      },
+                      "matchExpressions": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["key", "operator"],
+                          "properties": {
+                            "key": {"type": "string", "maxLength": 317},
+                            "operator": {
+                              "type": "string",
+                              "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+                            },
+                            "values": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {"type": "string", "maxLength": 63}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "podSelector": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A Kubernetes label selector. {} selects everything (all pods of the policy's namespace, or all namespaces).",
+                    "properties": {
+                      "matchLabels": {
+                        "type": "object",
+                        "maxProperties": 32,
+                        "additionalProperties": {"type": "string", "maxLength": 63}
+                      },
+                      "matchExpressions": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["key", "operator"],
+                          "properties": {
+                            "key": {"type": "string", "maxLength": 317},
+                            "operator": {
+                              "type": "string",
+                              "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+                            },
+                            "values": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {"type": "string", "maxLength": 63}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "description": "Sources allowed to the https port (8443)."
+            },
+            "management": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "description": "A standard Kubernetes NetworkPolicyPeer: ipBlock, or namespaceSelector and/or podSelector. An empty peer is refused (Kubernetes reads it as every source), and so is ipBlock together with a selector.",
+                "properties": {
+                  "ipBlock": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["cidr"],
+                    "properties": {
+                      "cidr": {"type": "string", "maxLength": 43},
+                      "except": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {"type": "string", "maxLength": 43}
+                      }
+                    }
+                  },
+                  "namespaceSelector": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A Kubernetes label selector. {} selects everything (all pods of the policy's namespace, or all namespaces).",
+                    "properties": {
+                      "matchLabels": {
+                        "type": "object",
+                        "maxProperties": 32,
+                        "additionalProperties": {"type": "string", "maxLength": 63}
+                      },
+                      "matchExpressions": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["key", "operator"],
+                          "properties": {
+                            "key": {"type": "string", "maxLength": 317},
+                            "operator": {
+                              "type": "string",
+                              "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+                            },
+                            "values": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {"type": "string", "maxLength": 63}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "podSelector": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A Kubernetes label selector. {} selects everything (all pods of the policy's namespace, or all namespaces).",
+                    "properties": {
+                      "matchLabels": {
+                        "type": "object",
+                        "maxProperties": 32,
+                        "additionalProperties": {"type": "string", "maxLength": 63}
+                      },
+                      "matchExpressions": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["key", "operator"],
+                          "properties": {
+                            "key": {"type": "string", "maxLength": 317},
+                            "operator": {
+                              "type": "string",
+                              "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+                            },
+                            "values": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {"type": "string", "maxLength": 63}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "description": "Sources allowed to the management port (9000: health, metrics)."
+            }
+          }
+        },
         "additionalOptions": {
           "type": "array",
           "items": {

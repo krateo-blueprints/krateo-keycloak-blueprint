@@ -96,6 +96,7 @@ fields the chart sets:
 | `spec.hostname.hostname` | `keycloak.hostname` | full `https://` URL, passed through unchanged; the operator derives the Ingress host from it |
 | `spec.ingress.enabled` / `.className` | `keycloak.ingress.*` | `className` omitted when empty |
 | `spec.proxy.headers` | `keycloak.proxyHeaders` | proxy block omitted when empty |
+| `spec.networkPolicy.{http,https,management}` | `keycloak.networkPolicy.*` | each list passed as given; a list that is empty, or the whole key `{}`, renders nothing (the operator's default policy, open to every source, stays) |
 | `spec.bootstrapAdmin.user.secret` | `bootstrapAdmin.secret.name` | rendered only when `bootstrapAdmin.enabled` |
 | `spec.additionalOptions` | `keycloak.additionalOptions` | `{name, value}` list, omitted when empty |
 
