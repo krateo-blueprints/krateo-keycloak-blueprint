@@ -76,6 +76,7 @@ spec:
     {{- with $c.storage.storageClass }}
     storageClass: {{ . | quote }}
     {{- end }}
+  {{- include "keycloak.walStorage" (dict "c" $c) }}
   {{- if $arc.enabled }}
   plugins:
     - name: barman-cloud.cloudnative-pg.io

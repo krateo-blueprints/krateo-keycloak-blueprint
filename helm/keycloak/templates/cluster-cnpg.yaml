@@ -29,6 +29,10 @@ spec:
     {{- with .Values.db.cloudnativepg.storage.storageClass }}
     storageClass: {{ . | quote }}
     {{- end }}
+  {{- /* Opt-in separate WAL volume. Read with dig so an upgrade with --reuse-values from a release without the key renders
+       unchanged; CNPG refuses to remove it once added (measured: "walStorage cannot be disabled once configured", README), so
+       unsetting it makes every later helm upgrade fail until the setting is back. */ -}}
+  {{- include "keycloak.walStorage" (dict "c" .Values.db.cloudnativepg) }}
   {{- /* Opt-in volume-snapshot backups (CNPG method volumeSnapshot): a `Backup` with
        method volumeSnapshot then snapshots the PVC through this VolumeSnapshotClass, and a new
        Cluster restores from it with bootstrap.recovery.volumeSnapshots. Read with dig so an upgrade

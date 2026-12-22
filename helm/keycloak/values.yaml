@@ -116,6 +116,14 @@ db:
     storage:
       size: 1Gi
       storageClass: ""      # "" = cluster default
+    # A separate volume for the WAL (CNPG spec.walStorage), so a full WAL cannot fill the data volume. Off by default: size ""
+    # renders nothing. Set size (e.g. 1Gi) to give pg_wal its own PVC (<clusterName>-<n>-wal); storageClass "" = cluster default.
+    # CNPG's own rule: it can be ADDED to a running cluster (the instance is recreated: with one instance the database is away for
+    # seconds, measured 19 s) but never REMOVED again (later upgrades with the size empty fail).
+    # storageClass without size is refused. See README, "How big the database volume should be".
+    walStorage:
+      size: ""
+      storageClass: ""
     # Volume-snapshot backups of the database (CNPG backup method volumeSnapshot). Set className to
     # an existing VolumeSnapshotClass for the cluster's CSI driver (on GKE: driver
     # pd.csi.storage.gke.io); then a CNPG `Backup` with `method: volumeSnapshot` snapshots the PVC,

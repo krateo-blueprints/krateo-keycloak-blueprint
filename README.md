@@ -84,6 +84,65 @@ Set `hostname-strict=false` via `keycloak.additionalOptions` when in-cluster cal
 the config KOG) reach the server by its Service name. The full surface and invariants are in
 [docs/configuration.md](docs/configuration.md).
 
+## How big the database volume should be
+
+`db.cloudnativepg.storage.size` defaults to `1Gi`, which is a demo size. The volume holds the data **and** the write-ahead log (WAL, the
+`pg_wal` directory), and the WAL is the part that surprises:
+
+- CloudNativePG's own default is `wal_keep_size = 512MB`: that much WAL is kept on disk even when nothing needs it. On a `1Gi` volume
+  that is half of it before a single row is written.
+- PostgreSQL also keeps the WAL since the last checkpoint, up to `max_wal_size` (PostgreSQL's default is 1GB), so a busy moment can use more.
+- With archiving on (`backup.objectStore`), WAL that could not be archived yet stays on disk; while the archive fails it keeps growing.
+  The archiving alerts (`backup.objectStore.alerts`) exist for that.
+- When the volume is full PostgreSQL stops, and Keycloak with it.
+
+**A starting size.** Leave room for the data, `wal_keep_size` and a busy checkpoint: a few Gi (5Gi is a reasonable floor for a production
+single instance) rather than 1Gi, or give the WAL its own volume (below) and size the data volume for the data alone.
+
+**How to see it filling.** On the pod: `kubectl -n <ns> exec <cluster>-1 -c postgres -- df -h /var/lib/postgresql/data` (and, with a WAL
+volume, `/var/lib/postgresql/wal`); the size of the WAL itself: `kubectl exec <cluster>-1 -c postgres -- du -sh /var/lib/postgresql/data/pgdata/pg_wal/.`
+(this follows the symlink to the WAL volume, if there is one). To be told before it is full, alert on the kubelet's PVC metrics, for example
+`kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.8` per `persistentvolumeclaim` (a Prometheus rule; the chart does not render one).
+
+**How to enlarge it.** Raise `db.cloudnativepg.storage.size` (and `walStorage.size`) and upgrade. CloudNativePG resizes the PVCs. This works only
+if the StorageClass allows it: `kubectl get storageclass <name> -o jsonpath='{.allowVolumeExpansion}'` must print `true`. A volume can be
+enlarged, never made smaller. If the class does not allow expansion, CloudNativePG's storage documentation describes the manual way (a new
+instance on a bigger volume); plan for that before it is full.
+
+**A separate WAL volume** (`db.cloudnativepg.walStorage`, off by default): `walStorage: {size: 2Gi, storageClass: ""}` gives `pg_wal` its own PVC
+(CNPG's `spec.walStorage`), so a full WAL cannot fill the data volume and the other way round. `storageClass` is optional and needs `size`.
+It applies to the restored Cluster of `db.cloudnativepg.recovery` too. Measured by `hack/e2e/wal-storage.sh` on CloudNativePG 1.29.1 (kind, one instance, 200,000 rows in the database):
+
+- **Adding it to a running cluster is accepted, and it restarts the database.** CNPG recreates the instance with the new volume: the database
+  was away for **19 s at the longest** (a query every second; 17 failed attempts), 31 s until the cluster was healthy again. **Sign-ins fail during
+  that time, so plan it** (a quiet moment, or more than one instance). All 200,000 rows and their checksum were unchanged, and `pg_wal`
+  was afterwards a symlink into the new volume.
+- **Taking it away again is refused:** CNPG answers `walStorage cannot be disabled once configured`. The Cluster stays as it was. **Every later
+  `helm upgrade` that leaves `walStorage.size` empty fails with that message until the setting is back.** Decide before you add it.
+- **Raising `storage.size` on a StorageClass that cannot expand is accepted and does nothing:** on kind's default class
+  (`allowVolumeExpansion: false`) the Cluster took 2Gi and the PVC stayed at 1Gi. After every raise, check
+  `kubectl get pvc -l cnpg.io/cluster=<name> -o custom-columns=NAME:.metadata.name,REQUEST:.spec.resources.requests.storage,CAPACITY:.status.capacity.storage`.
+- **The WAL on a young database:** `wal_keep_size = 512MB`, `max_wal_size = 1GB`, `min_wal_size = 80MB`; `pg_wal` held 33 MB and 2 files, so
+  it grows toward about 1.5 GB (512MB kept plus what a checkpoint cycle needs), and more while archiving fails.
+
+**What to start with.** Keycloak's event table is the part that grows (login events are kept for the retention you set, for example 730 days).
+Synthetic rows shaped like it (a login event with a 200-byte JSON detail and the realm and time index) measured **550 bytes a row on disk and 662 bytes of
+WAL a row**; the database before any event is about 9 MB. At that size, kept for 730 days:
+
+| events a day | rows and index after 730 days |
+|---|---|
+| 100 | 38 MB |
+| 1,000 | 382 MB |
+| 10,000 | 3.8 GB |
+| 100,000 | 38 GB |
+
+(Your events differ in size; measure `pg_total_relation_size('event_entity')`.) So: for up to about 1,000 events a day, a **5Gi data volume plus a
+3Gi `walStorage`** is a comfortable start; for about 10,000 a day, **10Gi plus 3Gi**; always on a StorageClass with `allowVolumeExpansion: true`.
+The 3Gi WAL volume is twice the roughly 1.5 GB the WAL reaches by itself; if archiving is on and may be down for a long time, make it larger.
+
+`wal_keep_size` protects standbys that fall behind; with one instance there is none, so there it only takes space. This chart does not expose
+PostgreSQL's parameters, so plan the room for it.
+
 ## Backups and point-in-time restore (CNPG database)
 
 `db.cloudnativepg.backup.objectStore` (off by default) archives the Keycloak database's WAL and base backups to an
