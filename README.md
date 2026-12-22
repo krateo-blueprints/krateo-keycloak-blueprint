@@ -84,6 +84,51 @@ Set `hostname-strict=false` via `keycloak.additionalOptions` when in-cluster cal
 the config KOG) reach the server by its Service name. The full surface and invariants are in
 [docs/configuration.md](docs/configuration.md).
 
+## How big the database volume should be
+
+`db.cloudnativepg.storage.size` defaults to `1Gi`, which is a demo size. The volume holds the data **and** the write-ahead log (WAL, the
+`pg_wal` directory), and the WAL is the part that surprises:
+
+- CloudNativePG's own default is `wal_keep_size = 512MB`: that much WAL is kept on disk even when nothing needs it. On a `1Gi` volume
+  that is half of it before a single row is written.
+- PostgreSQL also keeps the WAL since the last checkpoint, up to `max_wal_size` (PostgreSQL's default is 1GB), so a busy moment can use more.
+- With archiving on (`backup.objectStore`), WAL that could not be archived yet stays on disk; while the archive fails it keeps growing.
+  The archiving alerts (`backup.objectStore.alerts`) exist for that.
+- When the volume is full PostgreSQL stops, and Keycloak with it.
+
+**A starting size.** Leave room for the data, `wal_keep_size` and a busy checkpoint: a few Gi (5Gi is a reasonable floor for a production
+single instance) rather than 1Gi, or give the WAL its own volume (below) and size the data volume for the data alone.
+
+**How to see it filling.** On the pod: `kubectl -n <ns> exec <cluster>-1 -c postgres -- df -h /var/lib/postgresql/data` (and, with a WAL
+volume, `/var/lib/postgresql/wal`); the size of the WAL itself: `kubectl exec <cluster>-1 -c postgres -- du -sh /var/lib/postgresql/data/pgdata/pg_wal/.`
+(this follows the symlink to the WAL volume, if there is one). To be told before it is full, alert on the kubelet's PVC metrics, for example
+`kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.8` per `persistentvolumeclaim` (a Prometheus rule; the chart does not render one).
+
+**How to enlarge it.** Raise `db.cloudnativepg.storage.size` (and `walStorage.size`) and upgrade. CloudNativePG resizes the PVCs. This works only
+if the StorageClass allows it: `kubectl get storageclass <name> -o jsonpath='{.allowVolumeExpansion}'` must print `true`. A volume can be
+enlarged, never made smaller. If the class does not allow expansion, CloudNativePG's storage documentation describes the manual way (a new
+instance on a bigger volume); plan for that before it is full.
+
+**A separate WAL volume** (`db.cloudnativepg.walStorage`, off by default): `walStorage: {size: 2Gi, storageClass: ""}` gives `pg_wal` its own PVC
+(CNPG's `spec.walStorage`), so a full WAL cannot fill the data volume and the other way round. `storageClass` is optional and needs `size`.
+CloudNativePG's rules: it can be added to a **running** cluster (see the measured behaviour below) and it can **never be removed** from an existing
+cluster again; the chart cannot undo that either, so decide before you add it. It applies to the restored Cluster of `db.cloudnativepg.recovery` too.
+The kind end-to-end `hack/e2e/wal-storage.sh` (workflow `e2e-wal-storage`) measures it on CloudNativePG 1.29.1: a new cluster with the WAL volume, the
+volume added to a running cluster with data (whether the instance restarts, how long, that every row is still there), and taking it away again;
+the numbers are in the run's summary.
+
+**Is `wal_keep_size = 512MB` sensible?** It protects standbys that fall behind (CloudNativePG's documentation: it is the way to keep a standby from
+falling out of sync when there are no replication slots or archive). With one instance there is no standby, so on `1Gi` it only takes space.
+CloudNativePG gives no number for a single instance; it says the retention is the operator's own duty to plan. With more than one instance keep
+it, or use `replicationSlots.highAvailability`. This chart does not yet expose PostgreSQL parameters; a `db.cloudnativepg.postgresql.parameters`
+passthrough (so a single instance can lower `wal_keep_size`) is a separate, small change.
+
+**A bigger default for new installations only.** Raising the default `storage.size` would also resize an existing installation on its next upgrade
+without `--reuse-values` (an irreversible resize, and an error where the class cannot expand). The way to avoid it is a `lookup` of the
+existing Cluster: if it exists, render its current size, otherwise the new default. `lookup` returns nothing under `helm template`, `--dry-run`
+and GitOps renderers, so there the new default would apply: those installations keep the size in their own values (the documentation would say
+so). Recommended as a follow-up with its own gate; not done here.
+
 ## Backups and point-in-time restore (CNPG database)
 
 `db.cloudnativepg.backup.objectStore` (off by default) archives the Keycloak database's WAL and base backups to an

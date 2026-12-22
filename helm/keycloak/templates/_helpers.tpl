@@ -213,3 +213,22 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- toYaml $out -}}
 {{- end -}}
 {{- end -}}
+
+{{- /*
+The CNPG spec.walStorage block, rendered only when db.cloudnativepg.walStorage.size is set. A storageClass without a size is a
+mistake (nothing would be rendered and the class silently ignored), so it fails the render naming both keys.
+Input: dict "c" (.Values.db.cloudnativepg).
+*/ -}}
+{{- define "keycloak.walStorage" -}}
+{{- $w := dig "walStorage" dict .c -}}
+{{- if and (not $w.size) $w.storageClass -}}
+{{- fail "db.cloudnativepg.walStorage.storageClass is set but db.cloudnativepg.walStorage.size is empty: no WAL volume would be rendered and the class would be ignored. Set walStorage.size, or unset the storageClass" -}}
+{{- end -}}
+{{- if $w.size }}
+  walStorage:
+    size: {{ $w.size | quote }}
+    {{- with $w.storageClass }}
+    storageClass: {{ . | quote }}
+    {{- end }}
+{{- end -}}
+{{- end -}}

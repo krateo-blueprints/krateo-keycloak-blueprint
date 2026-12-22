@@ -126,6 +126,13 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-archiving-alert.py
 
+      # db.cloudnativepg.walStorage: off renders nothing (a changed default is a notice), on reaches spec.walStorage of the main and the restored Cluster, refusals, closed schema.
+      - name: Gate the WAL volume (hack/check-wal-storage.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-wal-storage.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail
