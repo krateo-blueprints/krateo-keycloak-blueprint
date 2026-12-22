@@ -181,3 +181,35 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- $_ := set $out $k $v }}
 {{- end }}
 {{- end -}}
+
+{{- /* keycloak.networkPolicy -- the Keycloak CR's spec.networkPolicy from keycloak.networkPolicy (empty when nothing is restricted).
+     Each of http, https and management is a list of standard Kubernetes NetworkPolicyPeer, passed as they are. An EMPTY list means every
+     source (the operator's semantics), so it renders nothing. Refused, naming the key: a peer with no field (Kubernetes reads {} as every
+     source) and an ipBlock together with a selector (Kubernetes rejects the combination). */ -}}
+{{- define "keycloak.networkPolicy" -}}
+{{- $np := .Values.keycloak.networkPolicy | default dict -}}
+{{- $out := dict -}}
+{{- range $port := list "http" "https" "management" -}}
+{{- $peers := get $np $port | default list -}}
+{{- if not (kindIs "slice" $peers) -}}
+{{- fail (printf "keycloak.networkPolicy.%s must be a list of NetworkPolicy peers" $port) -}}
+{{- end -}}
+{{- range $i, $peer := $peers -}}
+{{- if not (kindIs "map" $peer) -}}
+{{- fail (printf "keycloak.networkPolicy.%s[%d] must be a NetworkPolicy peer (ipBlock, or namespaceSelector and/or podSelector)" $port $i) -}}
+{{- end -}}
+{{- if not $peer -}}
+{{- fail (printf "keycloak.networkPolicy.%s[%d] is an empty peer, which Kubernetes reads as every source: name a podSelector, a namespaceSelector or an ipBlock (to allow every source, leave the list empty)" $port $i) -}}
+{{- end -}}
+{{- if and (hasKey $peer "ipBlock") (or (hasKey $peer "podSelector") (hasKey $peer "namespaceSelector")) -}}
+{{- fail (printf "keycloak.networkPolicy.%s[%d] combines ipBlock with a selector, which Kubernetes does not accept: use two peers" $port $i) -}}
+{{- end -}}
+{{- end -}}
+{{- if $peers -}}
+{{- $_ := set $out $port $peers -}}
+{{- end -}}
+{{- end -}}
+{{- if $out -}}
+{{- toYaml $out -}}
+{{- end -}}
+{{- end -}}

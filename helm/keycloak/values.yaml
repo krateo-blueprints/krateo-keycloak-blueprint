@@ -59,8 +59,34 @@ keycloak:
     enabled: true
     className: ""
 
-  # Proxy mode when TLS is terminated in front of Keycloak (edge|reencrypt|passthrough).
+  # Which proxy headers Keycloak trusts: "" (none), "forwarded" (Forwarded) or "xforwarded" (X-Forwarded-For/-Proto/-Host/-Port).
+  # Whatever mode is set, Keycloak believes those headers from ANY client that can open a connection to it, so a pod that
+  # reaches it directly can forge the address Keycloak records in its events. Narrow who may connect with networkPolicy below.
   proxyHeaders: "xforwarded"
+
+  # Who may open a connection to the Keycloak pods, through the operator's own NetworkPolicy (spec.networkPolicy of the Keycloak CR;
+  # the operator creates it by default and, with empty lists, lets EVERY source in). Default {}: nothing is rendered and the operator's
+  # policy stays as it is. A policy from this chart next to the operator's would change nothing (NetworkPolicies only add permissions),
+  # so the operator's is narrowed through the CR. Keys http (8080, also the sign-in path), https (8443) and management (9000, health and
+  # metrics): each a list of standard Kubernetes NetworkPolicyPeer ({podSelector, namespaceSelector} or {ipBlock}); a source that matches
+  # one of them may connect. An EMPTY or absent list means every source. Only enforced by a network plugin that implements
+  # NetworkPolicy. List the gateway AND every in-cluster caller (anything that signs in, calls the admin API or fetches the
+  # discovery document, and any metrics scraper on the management port): one missing from http loses its sign-in. The operator itself
+  # lets the Keycloak pods reach each other (clustering) and the kubelet's probes are not blocked by NetworkPolicy in common plugins.
+  # Example (names are examples, not defaults):
+  #   networkPolicy:
+  #     http:
+  #       - namespaceSelector:
+  #           matchLabels:
+  #             kubernetes.io/metadata.name: example-gateway
+  #         podSelector:
+  #           matchLabels:
+  #             app.kubernetes.io/name: example-gateway
+  #     management:
+  #       - namespaceSelector:
+  #           matchLabels:
+  #             kubernetes.io/metadata.name: example-monitoring
+  networkPolicy: {}
 
   # Extra Keycloak options rendered into spec.additionalOptions.
   additionalOptions: []

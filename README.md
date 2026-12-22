@@ -74,7 +74,8 @@ headline knobs:
 | `keycloak.instances` | `1` | server replicas |
 | `keycloak.http.httpEnabled` / `.tlsSecretName` | `true` / `""` | plain HTTP vs terminate TLS at Keycloak |
 | `keycloak.ingress.enabled` / `.className` | `true` / `""` | operator-managed ingress |
-| `keycloak.proxyHeaders` | `xforwarded` | proxy header mode when TLS terminates in front |
+| `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`""`, `forwarded`, `xforwarded`) |
+| `keycloak.networkPolicy.{http,https,management}` | `{}` | who may connect to the Keycloak pods (NetworkPolicy peers, through the operator's own policy); empty = every source |
 | `db.provider` | `cloudnativepg` | `cloudnativepg` (renders a CNPG `Cluster`) or `external` |
 | `db.cloudnativepg.instances` | `1` | Postgres replicas (`>=3` for HA) |
 | `bootstrapAdmin.enabled` | `true` | render the first-login admin Secret |

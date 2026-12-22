@@ -48,6 +48,10 @@ spec:
   proxy:
     headers: {{ . | quote }}
   {{- end }}
+  {{- with include "keycloak.networkPolicy" . }}
+  networkPolicy:
+    {{- . | nindent 4 }}
+  {{- end }}
   {{- if or .Values.bootstrapAdmin.enabled .Values.bootstrapAdmin.service.enabled }}
   bootstrapAdmin:
     {{- if .Values.bootstrapAdmin.enabled }}

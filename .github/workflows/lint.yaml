@@ -100,6 +100,14 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-image.py
 
+      # keycloak.networkPolicy narrows the operator's own NetworkPolicy through the Keycloak CR: off renders nothing, the lists
+      # reach spec.networkPolicy as given, an empty peer and ipBlock+selector are refused (the kind arm is e2e-network-policy).
+      - name: Gate keycloak.networkPolicy (hack/check-network-policy.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-network-policy.py
+
       # Gating. db.cloudnativepg.backup.objectStore (barman-cloud plugin) is off by default: the default render must be
       # a no-op (identical to the keys being absent) and differ from the last release (hack/check-object-store-backups.py,
       # BASE_TAG) only by helm.sh/resource-policy: keep on the Cluster; the enabled renders (ObjectStore, plugins entry,

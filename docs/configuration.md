@@ -33,8 +33,50 @@ double as the CR field reference.
 | `keycloak.http.certificate.duration` | `""` | certificate lifetime; set it when the issuer's policy bounds the duration. |
 | `keycloak.ingress.enabled` | `true` | render the operator-managed ingress (`spec.ingress.enabled`). |
 | `keycloak.ingress.className` | `""` | ingress class; empty uses the cluster default. |
-| `keycloak.proxyHeaders` | `xforwarded` | proxy header mode when TLS is terminated in front (`spec.proxy.headers`). Schema enum: `""`, `forwarded`, `xforwarded`. |
+| `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`spec.proxy.headers`): `""` (none), `forwarded` or `xforwarded`. Whatever the mode, Keycloak believes those headers from any client that can open a connection to it; narrow who can with `keycloak.networkPolicy`. |
+| `keycloak.networkPolicy.{http,https,management}` | `{}` (nothing rendered) | who may connect to the Keycloak pods, passed as they are to `spec.networkPolicy` of the Keycloak CR (the operator's own NetworkPolicy). Each key is a list of standard Kubernetes NetworkPolicyPeer (`podSelector` and/or `namespaceSelector`, or an `ipBlock`), ports `http` 8080, `https` 8443, `management` 9000. See below. |
 | `keycloak.additionalOptions` | `[]` | extra Keycloak options rendered into `spec.additionalOptions` as `{name, value}` pairs — e.g. `{name: hostname-strict, value: "false"}` or `{name: metrics-enabled, value: "true"}`. For the Krateo image the chart always adds `{name: metrics-enabled, value: "true"}` (optimized or not) unless you set a `metrics-enabled` entry yourself, which is kept as is: the image is built with it, and the operator creates the ServiceMonitor from the CR's options, not the image. |
+
+### Restricting who can connect (`keycloak.networkPolicy`)
+
+Keycloak runs with `keycloak.proxyHeaders: xforwarded`, so it believes `X-Forwarded-For`, `-Proto` and `-Host` from any client that can open a
+connection to it: a pod that reaches the Service directly can choose the address Keycloak writes into its sign-in events. Listing
+`proxy-trusted-addresses` does not fix that here, because pods change address and the list would have to be the whole pod network.
+The fix is to narrow who can connect.
+
+The Keycloak operator creates a NetworkPolicy for every Keycloak resource (`spec.networkPolicy`, enabled by default) whose `http`,
+`https` and `management` lists are empty. **An empty or missing list means every source.** NetworkPolicies only add permissions, so a second
+policy from this chart next to the operator's would change nothing; the operator's is narrowed through the CR, and this chart passes the
+lists on:
+
+```yaml
+keycloak:
+  networkPolicy:
+    http:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: example-gateway
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: example-gateway
+    management:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: example-monitoring
+```
+
+- A list left empty (or the whole key at its default `{}`) renders nothing: the operator's policy stays as it is, open.
+- A peer is a standard Kubernetes `NetworkPolicyPeer`. A peer with no field (`{}`) is refused (Kubernetes reads it as every source), and so is an `ipBlock`
+  combined with a selector (use two peers). The schema is closed: unknown fields are refused. The `podSelector` and `namespaceSelector` of one peer are combined with AND.
+- **List the gateway AND every in-cluster caller in `http` before setting anything.** A caller that is missing loses its access, and for the sign-in path
+  that means no sign-in. Callers to look for: whatever serves the public address (the gateway), the components that sign in or call the admin API from
+  inside the cluster (an operator or controller reading the admin API, the component that mints a token for it, a service that fetches the discovery document or the
+  signing keys), and the clients of any in-cluster URL you configured. Pod labels and namespaces differ per installation; read them from the pods.
+- Metrics and health scrapers use the **management** port (9000); list them under `management`. The kubelet's probes are not blocked by NetworkPolicy in common plugins.
+- The operator keeps the Keycloak pods able to reach each other (clustering) whatever the lists say.
+- The policy is only enforced if the cluster's network plugin implements NetworkPolicy; on one that does not, setting it has no effect.
+- What Keycloak records as the address in its events is the address the headers say, not an authenticated identity; restricting who can connect is what
+  makes the gateway the only source of those headers.
 
 ## Database (`db.*`)
 
