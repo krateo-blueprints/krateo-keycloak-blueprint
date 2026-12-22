@@ -92,7 +92,7 @@ kc_helm() { # kc_helm <install|upgrade> <image> <instances> <strategy>
   kc_values "$2" "$3" "$4" | xargs -d '\n' helm --kubeconfig "$KCFG" "$verb" keycloak "$WK/keycloak" -n "$NS" > "$WK/kc-$verb.log" 2>&1
 }
 kc_settled() { # CR Ready, no rolling update, every pod on CUR_IMG and ready
-  kc -n "$NS" get keycloak keycloak -o json | jq -e '[.status.conditions[]?|select(.type=="Ready" and .status=="True")]|length==1 and ([.status.conditions[]?|select(.type=="RollingUpdate" and .status=="True")]|length==0)' >/dev/null || return 1
+  kc -n "$NS" get keycloak keycloak -o json | jq -e '([.status.conditions[]?|select(.type=="Ready" and .status=="True")]|length)==1 and ([.status.conditions[]?|select(.type=="RollingUpdate" and .status=="True")]|length)==0' >/dev/null || return 1
   kc -n "$NS" get sts keycloak -o json | jq -e --argjson n "$CUR_N" '.spec.replicas==$n and .status.readyReplicas==$n and .status.updatedReplicas==$n and .status.replicas==$n' >/dev/null || return 1
   local imgs; imgs=$(kc -n "$NS" get pods -o json | jq -r '[.items[]|select((.metadata.name|test("^keycloak-[0-9]+$")) and .metadata.deletionTimestamp==null)|.spec.containers[0].image]|unique|join(",")')
   [ "$imgs" = "$CUR_IMG" ]
@@ -101,7 +101,7 @@ kc_settled() { # CR Ready, no rolling update, every pod on CUR_IMG and ready
 step "keycloak chart first install: image A, 1 instance, strategy empty"
 kc_helm install "$IMG_A" 1 "" && pass "keycloak chart installed" || { fail "keycloak chart"; tail -20 "$WK/kc-install.log"; exit 1; }
 waitfor 80 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db --timeout=5s && pass "CNPG cluster Ready" || { fail "CNPG not Ready"; exit 1; }
-waitfor 120 kc_settled && pass "Keycloak Ready on image A" || { fail "Keycloak not settled"; kc -n "$NS" get pods,keycloak; exit 1; }
+waitfor 90 kc_settled && pass "Keycloak Ready on image A" || { fail "Keycloak not settled"; kc -n "$NS" get pods,keycloak; kc -n "$NS" get sts keycloak -o json | jq -c .status; kc -n "$NS" get keycloak keycloak -o json | jq -c "[.status.conditions[]|{type,status}]"; exit 1; }
 echo "EVIDENCE the CR renders update: $(kc -n "$NS" get keycloak keycloak -o json | jq -c '.spec.update // "absent"')"
 
 step "prober pod"
