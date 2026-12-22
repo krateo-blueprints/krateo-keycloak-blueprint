@@ -170,9 +170,10 @@ roll() {
       done
       sleep 1
     done ) & WATCH_PID=$!
+  [ -n "$hook" ] && "$hook" pre
   t0=$(date +%s)
   kc_helm upgrade "$img" "$n" "$strat" || { fail "[$label] helm upgrade"; tail -10 "$WK/kc-upgrade.log"; kill $WATCH_PID 2>/dev/null; WATCH_PID=; return 1; }
-  [ -n "$hook" ] && "$hook" &
+  [ -n "$hook" ] && { "$hook" post & }
   local HOOK_PID=$!
   sleep 5
   local ok=0 i
@@ -242,50 +243,48 @@ has d && { step "PHASE d: Auto, 2 instances"
   for i in 1 2; do roll "d$i" any "$(other)" 2 Auto; done
   roll "d-back" any "$CUR_IMG" 1 Auto; }
 
-hold_finalizer() { # the end of keycloak-0 is held for $HOLD s by a finalizer
+terminating() { kc -n "$NS" get pod keycloak-0 -o json 2>/dev/null | jq -e '.metadata.deletionTimestamp' >/dev/null 2>&1; }
+add_finalizer() {
   kc -n "$NS" patch pod keycloak-0 --type merge -p '{"metadata":{"finalizers":["test.example.com/hold"]}}' >/dev/null 2>&1
-  local t=0
-  until kc -n "$NS" get pod keycloak-0 -o json 2>/dev/null | jq -e '.metadata.deletionTimestamp' >/dev/null 2>&1; do sleep 1; t=$((t+1)); [ $t -gt 300 ] && return; done
-  echo "HOOK the old pod is terminating at $(date +%s); held for ${HOLD}s"
-  sleep "$HOLD"
-  kc -n "$NS" patch pod keycloak-0 --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1
-  echo "HOOK finalizer removed at $(date +%s)"
+  kc -n "$NS" get pod keycloak-0 -o json | jq -e '.metadata.finalizers|index("test.example.com/hold")' >/dev/null && echo "HOOK finalizer set on keycloak-0 before the upgrade" || echo "HOOK FINALIZER NOT SET"
 }
-cut_operator() { # the operator may not reach the API server for $CUT s once the old pod is terminating
-  local t=0
-  until kc -n "$NS" get pod keycloak-0 -o json 2>/dev/null | jq -e '.metadata.deletionTimestamp' >/dev/null 2>&1; do sleep 0.5; t=$((t+1)); [ $t -gt 600 ] && return; done
-  kc -n "$NS" apply -f - >/dev/null <<'YAML'
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: cut-operator
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: keycloak-operator
-  policyTypes: [Egress]
-  egress:
-    - ports:
-        - {port: 53, protocol: UDP}
-        - {port: 53, protocol: TCP}
-YAML
-  echo "HOOK operator cut off at $(date +%s)"
-  sleep "$CUT"
-  kc -n "$NS" delete networkpolicy cut-operator >/dev/null 2>&1
-  echo "HOOK operator connection back at $(date +%s)"
+wait_terminating() { local t=0; until terminating; do sleep 0.2; t=$((t+1)); [ $t -gt 1500 ] && return 1; done; echo "HOOK the old pod is terminating at $(date +%s)"; }
+drop_finalizer() { kc -n "$NS" patch pod keycloak-0 --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1; echo "HOOK finalizer removed at $(date +%s)"; }
+# the end of keycloak-0 is held for $HOLD s by a finalizer added BEFORE the upgrade
+hold_finalizer() {
+  [ "$1" = pre ] && { add_finalizer; return; }
+  wait_terminating || return; sleep "$HOLD"; drop_finalizer
 }
+# the old pod's end is held by a finalizer, and the operator's packets to the API server are dropped on the node (a silent stall,
+# no reset) from 5 s after the pod starts terminating for $CUT s; the finalizer goes at $FREE s into the cut, while the operator cannot see it
+cut_hold() {
+  [ "$1" = pre ] && { add_finalizer; return; }
+  local node=$NAME-control-plane ip
+  wait_terminating || return
+  sleep 5
+  ip=$(kc -n "$NS" get pod -l app.kubernetes.io/name=keycloak-operator -o jsonpath='{.items[0].status.podIP}')
+  docker exec "$node" iptables -I INPUT -s "$ip" -p tcp --dport 6443 -j DROP && echo "HOOK operator packets to the API server dropped at $(date +%s)"
+  sleep "$FREE"; drop_finalizer
+  sleep $((CUT-FREE))
+  docker exec "$node" iptables -D INPUT -s "$ip" -p tcp --dport 6443 -j DROP && echo "HOOK operator packets allowed again at $(date +%s)"
+}
+
 has f && { step "PHASE f: provoke the long wait of the default strategy"
   HOLD=60; roll "f1-hold60-default" any "$(other)" 1 "" hold_finalizer
   HOLD=60; roll "f2-hold60-auto" any "$(other)" 1 Auto hold_finalizer
-  CUT=20; roll "f3-cut20-default" any "$(other)" 1 "" cut_operator
-  CUT=60; roll "f4-cut60-default" any "$(other)" 1 "" cut_operator
-  kc -n "$NS" get networkpolicy cut-operator >/dev/null 2>&1 && kc -n "$NS" delete networkpolicy cut-operator >/dev/null 2>&1; }
+  CUT=30; FREE=10; roll "f3-cut30-default" any "$(other)" 1 "" cut_hold
+  CUT=90; FREE=15; roll "f4-cut90-default" any "$(other)" 1 "" cut_hold
+  CUT=30; FREE=10; roll "f5-cut30-auto" any "$(other)" 1 Auto cut_hold; }
 
 has e && { step "PHASE e: a fresh database, Auto, an older server version then a newer one"
-  hm uninstall keycloak -n "$NS" --wait > "$WK/un.log" 2>&1; kc -n "$NS" delete pvc --all --wait=false >/dev/null 2>&1; sleep 20
+  # the database of the 26.8.3 phases has been migrated and cannot serve an older server: delete the CNPG Cluster and its volumes too
+  hm uninstall keycloak -n "$NS" --wait > "$WK/un.log" 2>&1
+  kc -n "$NS" delete cluster.postgresql.cnpg.io --all --wait=true --timeout=300s >/dev/null 2>&1
+  kc -n "$NS" delete pvc --all --wait=true --timeout=300s >/dev/null 2>&1
+  echo "EVIDENCE after the clean-up: $(kc -n "$NS" get cluster.postgresql.cnpg.io,pvc,pods -o name | tr '\n' ' ')"
   kc_helm install "$IMG_OLD_SERVER" 1 Auto && pass "installed on ${IMG_OLD_SERVER##*/}" || { fail "install old server"; tail -10 "$WK/kc-install.log"; }
   waitfor 80 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db --timeout=5s
-  waitfor 180 kc_settled && pass "Keycloak Ready on ${IMG_OLD_SERVER##*/}" || { fail "old server not settled"; kc -n "$NS" get pods,keycloak; }
+  waitfor 60 kc_settled && pass "Keycloak Ready on ${IMG_OLD_SERVER##*/}" || { fail "old server not settled"; kc -n "$NS" get pods,keycloak; }
   start_probe
   roll "e1-minor-26.6-to-26.8" any "$IMG_NEW_SERVER" 1 Auto; }
 
