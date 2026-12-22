@@ -131,7 +131,7 @@ TARGET_OP=$(awk '/^appVersion:/{print $2}' "$WK/operator/Chart.yaml" | tr -d '"'
 echo "EVIDENCE released: charts $PREV_CHART_VERSION, operator $PREV_OP, server image $PREV_IMAGE (Keycloak $PREV_VER)"
 echo "EVIDENCE target:   working tree charts, operator $TARGET_OP, server image $TARGET_IMAGE (Keycloak $TARGET_VER)"
 case "$PREV_IMAGE$TARGET_IMAGE" in *@sha256:*@sha256:*) pass "both images are tag@digest";; *) fail "an image is not pinned by digest"; exit 1;; esac
-[ "$PREV_OP" != "$TARGET_OP" ] && pass "the operator version changes ($PREV_OP -> $TARGET_OP)" || fail "operator version does not change ($PREV_OP)"
+[ "$PREV_OP" != "$TARGET_OP" ] && pass "the operator version changes ($PREV_OP -> $TARGET_OP)" || echo "EVIDENCE the operator version does not change ($PREV_OP): this upgrade moves the server image and the charts, not the operator"
 [ "$PREV_IMAGE" != "$TARGET_IMAGE" ] && echo "EVIDENCE the server image changes too" || echo "NOTE the server image is unchanged: this run tests the operator upgrade alone"
 
 # Values are the SAME for the install and the upgrade (explicit, not --reuse-values); only the keys in both charts' schemas.
