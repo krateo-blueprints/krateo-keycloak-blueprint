@@ -8,6 +8,7 @@
 #   A  default   keycloak.networkPolicy {}: the operator's own policy has empty lists and every client reaches http 8080 and management 9000
 #   B  listed    http = the caller, management = the scraper: the caller gets the realm's discovery document, the scraper gets /health/ready;
 #                the ordinary pods (own namespace, other namespace) and the listed-for-the-other-port pod time out (curl exit 28, not a refusal);
+#                an ordinary pod still connects to the database's 5432 (the policy selects only the Keycloak pods);
 #                the Keycloak CR stays Ready, a pod restart works, and with 2 instances the pods find each other (cluster view of 2)
 #   C  emptied   the key back to {}: the same ordinary pods are let in again (the refusal came from the policy)
 #
@@ -78,6 +79,12 @@ eventually() {
     sleep 5
   done
   fail "$1: wanted $want, last answer '$got' (code, curl exit)"
+}
+# dbreach <label> <namespace> <pod>: the database's port 5432 accepts a TCP connection from the pod. Speaking HTTP to PostgreSQL is answered with
+# an error or a close (curl exit 1, 52 or 56), which proves the connection was made; 28 (timeout), 6 and 7 mean it was not.
+dbreach() {
+  local rc; kc -n "$2" exec "$3" -- curl -s -o /dev/null -m 6 "http://keycloak-db-rw.$NS.svc:5432/" >/dev/null 2>&1; rc=$?
+  case $rc in 1|52|56) pass "$1 -> database 5432 connects (curl exit $rc)";; *) fail "$1 -> database 5432 did not connect (curl exit $rc)";; esac
 }
 mkpod() { # <namespace> <name> <label app=...> [image] [args...]
   local ns=$1 name=$2 lbl=$3 img=${4:-$CURL_IMAGE}; shift 4 2>/dev/null || shift 3
@@ -177,6 +184,8 @@ waitfor 24 sh -c "kubectl --kubeconfig $KCFG -n $NS get networkpolicy -o json | 
   && pass "the operator's policy now has sources on its rules" || fail "the operator's policy has no sources after the upgrade"
 echo "operator policy (ingress rules: ports and number of sources): $(policy_lists)"
 kc -n "$NS" get networkpolicy -o json | jq '[.items[]|select(.spec.podSelector.matchLabels.app=="keycloak")|.spec.ingress]' > "$OUT/operator-policy-ingress-B.json"
+echo "operator policy podSelector: $(kc -n "$NS" get networkpolicy -o json | jq -c '[.items[]|select(.spec.podSelector.matchLabels.app=="keycloak")|.spec.podSelector]')"
+[ "$(kc -n "$NS" get pods -l app=keycloak -o name | grep -c keycloak-db)" = 0 ] && pass "the policy's selector (app=keycloak) matches no database pod" || fail "the policy's selector matches a database pod"
 kc_ready && pass "Keycloak CR stays Ready" || fail "Keycloak CR not Ready after the upgrade"
 PODIP=$(kc -n "$NS" get pod keycloak-0 -o jsonpath='{.status.podIP}'); MGMT="http://$PODIP:9000/health/ready"
 checks_B() {
@@ -187,6 +196,9 @@ checks_B() {
   eventually "$t: np-caller/caller (listed for http only) -> management" np-caller caller "$MGMT" timeout
   eventually "$t: np-other/ordinary -> management" np-other ordinary "$MGMT" timeout
   eventually "$t: $NS/ordinary -> management" "$NS" ordinary "$MGMT" timeout
+  # the operator's policy selects the Keycloak pods only: the database (backup and restore jobs depend on it) stays reachable
+  dbreach "$t: $NS/ordinary" "$NS" ordinary
+  dbreach "$t: np-other/ordinary" np-other ordinary
   expect "$t: np-caller/caller -> http (discovery)" np-caller caller "$URL" 200
   expect "$t: np-caller/scraper -> management /health/ready" np-caller scraper "$MGMT" 200
   kc -n np-caller exec caller -- curl -s -m 6 "$URL" 2>/dev/null | jq -e '.issuer and .jwks_uri' >/dev/null 2>&1 \

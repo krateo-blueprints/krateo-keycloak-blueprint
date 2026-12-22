@@ -73,6 +73,8 @@ keycloak:
   inside the cluster (an operator or controller reading the admin API, the component that mints a token for it, a service that fetches the discovery document or the
   signing keys), and the clients of any in-cluster URL you configured. Pod labels and namespaces differ per installation; read them from the pods.
 - Metrics and health scrapers use the **management** port (9000); list them under `management`. The kubelet's probes are not blocked by NetworkPolicy in common plugins.
+- The policy covers only the Keycloak pods, not the database: the database's port 5432 stays reachable as before (backup and restore jobs depend on it).
+- A RESTAction that somebody writes themselves and that calls Keycloak inside the cluster is sent by snowplow's pods; it fails while the restriction is on unless those pods are on the `http` list. The RESTActions we ship do not call Keycloak.
 - The operator keeps the Keycloak pods able to reach each other (clustering) whatever the lists say.
 - The policy is only enforced if the cluster's network plugin implements NetworkPolicy; on one that does not, setting it has no effect.
 - What Keycloak records as the address in its events is the address the headers say, not an authenticated identity; restricting who can connect is what
