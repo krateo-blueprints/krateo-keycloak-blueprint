@@ -160,6 +160,11 @@ keycloak:
           matchLabels:
             app: example-scraper
 YAML
+# the same lists as listed.yaml, for the exact comparison with what the CR carries
+cat > "$WK/listed.json" <<'JSON'
+{"http":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"np-caller"}},"podSelector":{"matchLabels":{"app":"example-caller"}}}],
+ "management":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"np-caller"}},"podSelector":{"matchLabels":{"app":"example-scraper"}}}]}
+JSON
 install() { hm upgrade --install keycloak "$WK/keycloak" -n "$NS" --set keycloak.ingress.enabled=false "$@" > "$WK/kc.log" 2>&1 || { tail -20 "$WK/kc.log"; return 1; }; }
 
 step "A. keycloak chart, default keycloak.networkPolicy"
@@ -179,7 +184,11 @@ expect "default: np-other/ordinary -> management" np-other ordinary "$MGMT" 200
 
 step "B. keycloak.networkPolicy lists the caller (http) and the scraper (management)"
 install -f "$WK/listed.yaml" && pass "helm upgrade with the lists" || die "helm upgrade with the lists"
-[ "$(kc -n "$NS" get keycloak keycloak -o json | jq -c '.spec.networkPolicy|keys')" = '["http","management"]' ] && pass "spec.networkPolicy carries http and management only" || fail "spec.networkPolicy: $(kc -n "$NS" get keycloak keycloak -o json | jq -c .spec.networkPolicy)"
+# The API server adds the CRD's default enabled=true to the CR, so the object is compared key by key: http and management exactly as
+# listed in listed.yaml, https absent (an empty list is not rendered), enabled the CRD default true.
+kc -n "$NS" get keycloak keycloak -o json | jq -e --slurpfile want "$WK/listed.json" \
+  '.spec.networkPolicy as $np | ($np.http==$want[0].http) and ($np.management==$want[0].management) and ($np|has("https")|not) and ($np.enabled==true)' >/dev/null \
+  && pass "spec.networkPolicy: http and management as listed, https absent, enabled=true (the CRD default)" || fail "spec.networkPolicy: $(kc -n "$NS" get keycloak keycloak -o json | jq -c .spec.networkPolicy)"
 waitfor 24 sh -c "kubectl --kubeconfig $KCFG -n $NS get networkpolicy -o json | jq -e '[.items[]|select(.spec.podSelector.matchLabels.app==\"keycloak\")|.spec.ingress[]|select(.from!=null)]|length>=2'" \
   && pass "the operator's policy now has sources on its rules" || fail "the operator's policy has no sources after the upgrade"
 echo "operator policy (ingress rules: ports and number of sources): $(policy_lists)"
