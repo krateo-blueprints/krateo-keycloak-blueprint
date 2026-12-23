@@ -88,6 +88,8 @@ kc -n "$NS" set env deploy/keycloak-operator QUARKUS_LOG_CATEGORY__ORG_KEYCLOAK_
 # kc_install <image> <instances> <strategy>
 kc_values() { # prints --set arguments, one per line, for helm
   printf '%s\n' --set "keycloak.ingress.enabled=false" --set "keycloak.image=$1" --set "keycloak.instances=$2" --set "keycloak.update.strategy=$3"
+  # an upstream image is not built for an optimized start: the operator would start it with --optimized and it would not start
+  case "$1" in ghcr.io/krateo-blueprints/*) ;; *) printf '%s\n' --set "keycloak.startOptimized=false" ;; esac
 }
 CUR_IMG=; CUR_N=; CUR_S=
 kc_helm() { # kc_helm <install|upgrade> <image> <instances> <strategy>
@@ -284,7 +286,7 @@ has e && { step "PHASE e: a fresh database, Auto, an older server version then a
   echo "EVIDENCE after the clean-up: $(kc -n "$NS" get cluster.postgresql.cnpg.io,pvc,pods -o name | tr '\n' ' ')"
   kc_helm install "$IMG_OLD_SERVER" 1 Auto && pass "installed on ${IMG_OLD_SERVER##*/}" || { fail "install old server"; tail -10 "$WK/kc-install.log"; }
   waitfor 80 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db --timeout=5s
-  waitfor 60 kc_settled && pass "Keycloak Ready on ${IMG_OLD_SERVER##*/}" || { fail "old server not settled"; kc -n "$NS" get pods,keycloak
+  waitfor 120 kc_settled && pass "Keycloak Ready on ${IMG_OLD_SERVER##*/}" || { fail "old server not settled"; kc -n "$NS" get pods,keycloak
     echo "DIAG pod log (previous container, last 40 lines):"; kc -n "$NS" logs keycloak-0 --previous --tail=40 2>&1 | cut -c1-300
     echo "DIAG pod args: $(kc -n "$NS" get pod keycloak-0 -o json | jq -c '[.spec.containers[0].args[]?, .spec.containers[0].command[]?]')"; exit 1; }
   start_probe
