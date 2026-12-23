@@ -60,7 +60,7 @@ cleanup() {
       kc -n "$NS" logs deploy/keycloak-operator --tail=200 > "$OUT/keycloak-operator.log" 2>&1
       kc -n "$NS" logs keycloak-0 --tail=300 > "$OUT/keycloak.log" 2>&1
       kc -n cnpg-system logs deploy/plugin-barman-cloud --tail=150 > "$OUT/plugin.log" 2>&1
-      kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=200 > "$OUT/cnpg-operator.log" 2>&1
+      kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=3000 > "$OUT/cnpg-operator.log" 2>&1
       for p in $(kc -n "$NS" get pods -o name 2>/dev/null | grep "$DB"); do
         kc -n "$NS" logs "$p" --all-containers --tail=120 > "$OUT/$(basename "$p").log" 2>&1
       done
@@ -427,6 +427,7 @@ done
 sleep 20
 R=$(kc -n "$NS" get pod -l app.kubernetes.io/name=keycloak-operator -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')
 [ "$R" = 0 ] && check 0 "the previous release's operator runs next to the CRDs the downgrade left (no restart)" || check 1 "the old operator restarted $R times against the CRDs left by the downgrade"
+T_RB=$(date +%s)
 hm upgrade keycloak "$REG/keycloak" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/values.yaml" -f "$WK/ondemand.yaml" -f "$WK/rollback-values.yaml" > "$WK/kc3.log" 2>&1 \
   && pass "helm upgrade keycloak back to the released $PREV_CHART_VERSION with recovery.* and serve: recovery" || { tail -20 "$WK/kc3.log"; die "keycloak chart rollback upgrade"; }
 waitfor 240 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && check 0 "the recovery Cluster is Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
@@ -437,6 +438,12 @@ kc_db() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.spec.db.host,.spe
 if waitfor 240 rolled "${PREV_IMAGE##*@}"; then
   check 0 "Keycloak $PREV_VER (the released image) is Ready on the recovery Cluster"
   pf_start || die "port-forward (rolled back)"
+  # The recovered database restarts once by itself after Keycloak has connected (CloudNativePG, "Upgrading instance"): Keycloak is Ready, but a connection it
+  # still holds is dead, so a first request can be refused. Counted, not hidden: more than a few would be a fault.
+  REFUSED=0; until [ "$(curl -s -o /dev/null -w '%{http_code}' -d @"$WK/admin-cred" "$U/realms/master/protocol/openid-connect/token")" = 200 ]; do REFUSED=$((REFUSED + 1)); [ "$REFUSED" -ge 10 ] && break; sleep 2; done
+  echo "EVIDENCE after the rollback: $(($(date +%s) - T_RB)) s from helm upgrade to the first answered sign-in, $REFUSED sign-in(s) refused before it although Keycloak was Ready"
+  echo "EVIDENCE why the recovered database restarted: $(kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=-1 2>/dev/null | grep keycloak-db-restored | jq -rR 'fromjson? | select(.reason) | "\(.msg): \(.reason)"' | sort | uniq -c | tr '\n' ';' | cut -c1-600)"
+  [ "$REFUSED" -le 3 ] && check 0 "Keycloak answers sign-ins on the recovered database" || check 1 "$REFUSED sign-ins refused on the recovered database"
   V2=$(server_version); echo "EVIDENCE server version after the rollback: $V2"
   [ "$V2" = "$PREV_VER" ] && check 0 "the server reports $PREV_VER" || check 1 "server reports $V2, want $PREV_VER"
   realm_fields > "$WK/realm-rb.json"; echo "EVIDENCE realm fields after the rollback: $(jq -c . "$WK/realm-rb.json")"
