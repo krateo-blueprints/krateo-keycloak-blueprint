@@ -116,6 +116,27 @@ spec:
   update:
     strategy: {{ . }}
   {{- end }}
+  {{- with .Values.keycloak.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if eq (.Values.keycloak.spreadOverNodes | default "") "DoNotSchedule" }}
+  {{- /* A constraint list REPLACES the operator's own (one preference over zones), so the zone preference is written again. */}}
+  scheduling:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            {{- include "keycloak.podLabels" . | nindent 12 }}
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            {{- include "keycloak.podLabels" . | nindent 12 }}
+  {{- end }}
   {{- with .Values.keycloak.startupProbe }}
   startupProbe:
     {{- toYaml . | nindent 4 }}

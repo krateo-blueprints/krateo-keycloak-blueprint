@@ -1,0 +1,18 @@
+{{- /*
+PodDisruptionBudget over the Keycloak pods, only from keycloak.instances 2 on (a budget on one pod would make every node drain wait forever).
+Read with dig and default, so an upgrade with --reuse-values from a release without the key renders it (default on) only for 2 or more instances.
+*/ -}}
+{{- $pdb := .Values.keycloak.podDisruptionBudget | default dict }}
+{{- if and (ge (int .Values.keycloak.instances) 2) (ne (toString (dig "enabled" true $pdb)) "false") }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Values.keycloak.name }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "keycloak.podLabels" . | nindent 6 }}
+{{- end }}

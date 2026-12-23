@@ -23,7 +23,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${CLUSTER_NAME:-kc-update-e2e}
 CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.28.3}
 PREV_CHART_VERSION=${PREV_CHART_VERSION:-0.14.0}
-PHASES=${PHASES:-"g f d e a c b"}
+PHASES=${PHASES:-"g f d e a c b"}   # h needs WORKERS=2: WORKERS=2 PHASES=h
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
 WK=$(mktemp -d); KCFG=$(mktemp)
 export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
@@ -59,7 +59,9 @@ stamp_chart() { rm -rf "$2"; cp -r "$1" "$2" && sed -i.bak "s/CHART_VERSION/0.0.
 step "kind cluster"
 echo "start $(now); kind $(kind version); helm $(helm version --short)"
 kind get clusters 2>&1 | grep -qx "$NAME" && { echo "cluster $NAME exists, refusing"; exit 3; }
-kind create cluster --name "$NAME" --kubeconfig "$KCFG" --wait 180s || exit 1
+WORKERS=${WORKERS:-0}   # worker nodes next to the control plane (phase h needs 2)
+{ echo "kind: Cluster"; echo "apiVersion: kind.x-k8s.io/v1alpha4"; echo "nodes:"; echo "  - role: control-plane"; for _ in $(seq 1 "$WORKERS"); do echo "  - role: worker"; done; } > "$WK/kind.yaml"
+kind create cluster --name "$NAME" --kubeconfig "$KCFG" --config "$WK/kind.yaml" --wait 180s || exit 1
 [ "$(kc config current-context)" = "kind-$NAME" ] || { echo "wrong context"; exit 2; }
 
 stamp_chart "$ROOT/helm/keycloak-operator" "$WK/operator"
@@ -152,6 +154,20 @@ echo "EVIDENCE prober before any roll: $(kc -n "$NS" exec probe -- sh -c 'tail -
 session_take() { kc -n "$NS" exec probe -- sh -c 'curl -s -m 5 -d client_id=admin-cli -d grant_type=password --data-urlencode "username=$KC_USER" --data-urlencode "password=$KC_PASS" http://keycloak-service:8080/realms/master/protocol/openid-connect/token | jq -r .refresh_token > /tmp/rt; [ -s /tmp/rt ] && [ "$(cat /tmp/rt)" != null ]'; }
 session_check() { kc -n "$NS" exec probe -- sh -c 'curl -s -m 5 -o /dev/null -w "%{http_code}" -d client_id=admin-cli -d grant_type=refresh_token --data-urlencode "refresh_token=$(cat /tmp/rt)" http://keycloak-service:8080/realms/master/protocol/openid-connect/token'; }
 
+# login_start / login_finish: the browser flow of the master realm's admin console, split in two: GET the login form (cookies kept, the form's
+# action address kept), later POST the credentials to that address. Over http inside the cluster, so the cookies are sent by hand.
+login_start() { kc -n "$NS" exec probe -- sh -c '
+  P="http://keycloak-service:8080/realms/master/protocol/openid-connect/auth?client_id=security-admin-console&response_type=code&scope=openid&redirect_uri=https%3A%2F%2Fkeycloak.example.com%2Fadmin%2Fmaster%2Fconsole%2F"
+  curl -s -m 10 -H "X-Forwarded-Proto: https" -H "X-Forwarded-Host: keycloak.example.com" -D /tmp/h1 -o /tmp/p1 "$P" || exit 1
+  grep -i "^set-cookie:" /tmp/h1 | sed "s/^[^:]*: *//; s/;.*//" | tr "\n" ";" | sed "s/;\$//; s/;/; /g" > /tmp/ck
+  grep -o "action=\"[^\"]*\"" /tmp/p1 | head -1 | sed "s/^action=\"//; s/\"\$//; s/&amp;/\&/g" > /tmp/act
+  [ -s /tmp/act ] && [ -s /tmp/ck ]'; }
+login_finish() { kc -n "$NS" exec probe -- sh -c '
+  A=$(cat /tmp/act); A=$(echo "$A" | sed "s#^https://keycloak.example.com#http://keycloak-service:8080#")
+  code=$(curl -s -m 10 -H "X-Forwarded-Proto: https" -H "X-Forwarded-Host: keycloak.example.com" -H "Cookie: $(cat /tmp/ck)" -D /tmp/h2 -o /tmp/p2 -w "%{http_code}" --data-urlencode "username=$KC_USER" --data-urlencode "password=$KC_PASS" "$A")
+  if grep -qi "^location:.*code=" /tmp/h2; then echo "HTTP $code, signed in (redirected with a code)"
+  else echo "HTTP $code, NOT signed in: $(sed "s/<[^>]*>/ /g" /tmp/p2 | tr -s " \n\t" " " | cut -c1-160)"; fi'; }
+
 # roll <label> <expect-restart yes|no|any> <image> <instances> <strategy> [hook]   hook: a function started right after the helm upgrade
 ROLL_N=0
 roll() {
@@ -160,6 +176,7 @@ roll() {
   step "roll $label: image -> ${img##*/}, instances $n, strategy '${strat}'"
   waitfor 60 kc_settled || { fail "[$label] not settled before the roll"; return 1; }
   session_take && echo "[$label] a refresh token was taken before the roll" || echo "[$label] no refresh token taken"
+  login_start && echo "[$label] a person is in the middle of signing in: the login form was served before the roll" || echo "[$label] login form not served"
   local w="$OUT/watch-$label.log" t0 tend
   ( last=; while true; do
       cur=$(kc -n "$NS" get sts keycloak -o json 2>/dev/null | jq -r '"spec=\(.spec.replicas) status=\(.status.replicas) ready=\(.status.readyReplicas // 0) updated=\(.status.updatedReplicas // 0)"')
@@ -186,6 +203,7 @@ roll() {
   kill $WATCH_PID 2>/dev/null; wait $WATCH_PID 2>/dev/null; WATCH_PID=
   [ "$ok" = 1 ] && pass "[$label] settled on the new image after $((tend-t0)) s" || fail "[$label] not settled after $((tend-t0)) s"
   echo "[$label] session after the roll: refresh token answers $(session_check)"
+  echo "[$label] the person who started to sign in before the roll submits the form now: $(login_finish)"
   kc exec -n "$NS" probe -- cat /tmp/probe.log > "$OUT/probe.log" 2>/dev/null
   kc -n "$NS" logs deploy/keycloak-operator --since-time="$(date -u -d "@$t0" +%Y-%m-%dT%H:%M:%SZ)" > "$OUT/operator-$label.log" 2>&1
   python3 - "$label" "$t0" "$tend" "$OUT/probe.log" "$w" "$OUT/operator-$label.log" <<'PY'
@@ -320,6 +338,83 @@ has g && { step "PHASE g: the operator's watch dies silently (established connec
   roll "g2-silent-at-scaledown-auto" any "$(other)" 1 Auto cut_at_scaledown
   BEFORE=120; roll "g3-silent-before-roll-default" any "$(other)" 1 "" cut_before_roll
   BEFORE=120; roll "g4-silent-before-roll-auto" any "$(other)" 1 Auto cut_before_roll; }
+
+# cgroup numbers of a pod's container: memory now, memory peak, CPU seconds used so far
+cg() { local p=$1 cur peak cpu
+  cur=$(kc -n "$NS" exec "$p" -- cat /sys/fs/cgroup/memory.current 2>/dev/null); peak=$(kc -n "$NS" exec "$p" -- cat /sys/fs/cgroup/memory.peak 2>/dev/null)
+  cpu=$(kc -n "$NS" exec "$p" -- cat /sys/fs/cgroup/cpu.stat 2>/dev/null | awk '/^usage_usec/{print $2}')
+  echo "$cur $peak $cpu"; }
+mib() { awk -v b="$1" 'BEGIN{printf "%d", b/1048576}'; }
+has h && { step "PHASE h: 2 instances over 2 workers: placement, memory and CPU, a person signing in, a drained node, the network policy"
+  [ "$WORKERS" -ge 2 ] || { fail "phase h needs WORKERS=2"; exit 1; }
+  roll "h0-two-instances" any "$CUR_IMG" 2 Auto
+  echo "EVIDENCE nodes: $(kc get nodes -o json | jq -c '[.items[]|{name:.metadata.name,cpu:.status.allocatable.cpu,memory:.status.allocatable.memory}]')"
+  echo "EVIDENCE placement by itself: $(kc -n "$NS" get pods -o json | jq -c '[.items[]|select(.metadata.name|test("^keycloak-[0-9]+$"))|{pod:.metadata.name,node:.spec.nodeName}]')"
+  echo "EVIDENCE pod labels: $(kc -n "$NS" get pod keycloak-0 -o json | jq -c .metadata.labels)"
+  echo "EVIDENCE the operator's own scheduling in the StatefulSet: $(kc -n "$NS" get sts keycloak -o json | jq -c '{topologySpreadConstraints:.spec.template.spec.topologySpreadConstraints, affinity:.spec.template.spec.affinity, resources:.spec.template.spec.containers[0].resources}')"
+  echo "EVIDENCE PodDisruptionBudget: $(kc -n "$NS" get pdb keycloak -o json 2>&1 | jq -c '{spec:.spec,status:{expectedPods:.status.expectedPods,currentHealthy:.status.currentHealthy,disruptionsAllowed:.status.disruptionsAllowed}}' 2>&1)"
+  # --- memory and CPU: the start, idle, 10 sign-ins a minute
+  step "h1: what one instance uses"
+  kc -n "$NS" delete pod probe --wait=true >/dev/null 2>&1
+  kc -n "$NS" delete pod keycloak-1 --wait=true >/dev/null 2>&1
+  waitfor 60 kc_settled
+  S1=$(cg keycloak-1)
+  echo "RESOURCES start (container start to Ready, a replaced pod, no traffic): memory now $(mib "$(echo "$S1"|cut -d' ' -f1)") MiB, peak $(mib "$(echo "$S1"|cut -d' ' -f2)") MiB, CPU used since start $(echo "$S1"|awk '{printf "%.1f", $3/1000000}') s"
+  sleep 30; A0=$(cg keycloak-0); sleep 60; A1=$(cg keycloak-0)
+  echo "RESOURCES idle over 60 s: memory $(mib "$(echo "$A1"|cut -d' ' -f1)") MiB, peak since its start $(mib "$(echo "$A1"|cut -d' ' -f2)") MiB, CPU $(awk -v a="$(echo "$A0"|cut -d' ' -f3)" -v b="$(echo "$A1"|cut -d' ' -f3)" 'BEGIN{printf "%.3f", (b-a)/60000000}') cores"
+  kc -n "$NS" run load --image=alpine:3.21 --restart=Never --env="KC_USER=$(kc -n "$NS" get secret keycloak-bootstrap-admin -o jsonpath='{.data.username}'|base64 -d)" --env="KC_PASS=$(kc -n "$NS" get secret keycloak-bootstrap-admin -o jsonpath='{.data.password}'|base64 -d)" --command -- sh -c 'apk add --no-cache curl >/dev/null 2>&1; while true; do curl -s -m 5 -o /dev/null -d client_id=admin-cli -d grant_type=password --data-urlencode "username=$KC_USER" --data-urlencode "password=$KC_PASS" http://keycloak-service:8080/realms/master/protocol/openid-connect/token; sleep 6; done' >/dev/null 2>&1
+  waitfor 30 kc -n "$NS" wait --for=condition=Ready pod/load --timeout=5s; sleep 40
+  for p in keycloak-0 keycloak-1; do L0=$(cg $p); echo "$p $L0" > "$WK/l0-$p"; done; sleep 60
+  for p in keycloak-0 keycloak-1; do L1=$(cg $p); L0=$(cat "$WK/l0-$p")
+    echo "RESOURCES 10 sign-ins a minute over 60 s, $p (each sign-in a password grant through the Service; half of them land on each instance): memory $(mib "$(echo "$L1"|cut -d' ' -f1)") MiB, peak $(mib "$(echo "$L1"|cut -d' ' -f2)") MiB, CPU $(awk -v a="$(echo "$L0"|cut -d' ' -f3)" -v b="$(echo "$L1"|cut -d' ' -f3)" 'BEGIN{printf "%.3f", (b-a)/60000000}') cores"; done
+  kc -n "$NS" delete pod load --wait=false >/dev/null 2>&1
+  start_probe
+  # --- an image change over 2 instances, with a person in the middle of signing in
+  step "h2: image change, 2 instances, Auto; a person is signing in"
+  roll "h2-two-instances-image" any "$(other)" 2 Auto
+  # --- drain: both pods on one node, with and without the budget
+  drain_case() { # <label> <pdb true|false>
+    local label=$1 pdb=$2 node other_node
+    kc_values "$CUR_IMG" 2 Auto | xargs -d '\n' helm --kubeconfig "$KCFG" upgrade keycloak "$WK/keycloak" -n "$NS" --set "keycloak.podDisruptionBudget.enabled=$pdb" > "$WK/pdb.log" 2>&1 || { fail "[$label] helm upgrade"; return; }
+    waitfor 60 kc_settled
+    echo "EVIDENCE [$label] PodDisruptionBudget present: $(kc -n "$NS" get pdb keycloak -o name 2>&1 | head -1)"
+    node=$(kc get nodes -o json | jq -r '[.items[]|select(.metadata.labels["node-role.kubernetes.io/control-plane"]==null)|.metadata.name]|.[0]')
+    other_node=$(kc get nodes -o json | jq -r '[.items[]|select(.metadata.labels["node-role.kubernetes.io/control-plane"]==null)|.metadata.name]|.[1]')
+    kc cordon "$other_node" >/dev/null; kc -n "$NS" delete pod keycloak-0 keycloak-1 --wait=true >/dev/null 2>&1
+    waitfor 90 kc_settled; kc uncordon "$other_node" >/dev/null
+    echo "EVIDENCE [$label] both Keycloak pods on: $(kc -n "$NS" get pods -o json | jq -c '[.items[]|select(.metadata.name|test("^keycloak-[0-9]+$"))|.spec.nodeName]')"
+    sleep 20
+    local t0 tend; t0=$(date +%s)
+    ( kc drain "$node" --pod-selector=app=keycloak --ignore-daemonsets --delete-emptydir-data --timeout=300s > "$OUT/drain-$label.log" 2>&1; echo "drain exit $?" >> "$OUT/drain-$label.log" ) &
+    local dp=$!
+    for _ in $(seq 1 100); do kc_settled && [ $(( $(date +%s) - t0 )) -gt 15 ] && break; sleep 2; done
+    wait $dp; tend=$(date +%s); sleep 15
+    kc uncordon "$node" >/dev/null
+    kc exec -n "$NS" probe -- cat /tmp/probe.log > "$OUT/probe.log" 2>/dev/null
+    python3 - "$label" "$t0" "$tend" "$OUT/probe.log" <<'PY'
+import sys
+label, t0, tend, probe = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+rows = [tuple(l.split()) for l in open(probe) if len(l.split()) == 3 and l.split()[0].isdigit()]
+win = [(int(a), b, c) for a, b, c in rows if t0 - 3 <= int(a) <= tend + 20]
+for name, col in (("discovery", 1), ("token", 2)):
+    ok = [r[0] for r in win if r[col] == "200"]; bad = sum(1 for r in win if r[col] != "200")
+    gap = max([b - a for a, b in zip(ok, ok[1:])] or [0])
+    print(f"RESULT [{label}] {name}: {bad} failed of {len(win)} requests, longest time between two answers {gap} s")
+PY
+    echo "DRAIN [$label] drain output (last lines):"; tail -8 "$OUT/drain-$label.log" | sed 's/^/  /'
+  }
+  drain_case "h3-drain-with-budget" true
+  drain_case "h4-drain-without-budget" false
+  # --- the operator's NetworkPolicy narrowed: do the two pods still find each other
+  step "h5: keycloak.networkPolicy set, a pod replaced, the cluster view"
+  kc -n "$NS" label pod probe app=probe-client --overwrite >/dev/null
+  kc_values "$CUR_IMG" 2 Auto | xargs -d '\n' helm --kubeconfig "$KCFG" upgrade keycloak "$WK/keycloak" -n "$NS" --set "keycloak.networkPolicy.http[0].podSelector.matchLabels.app=probe-client" > "$WK/np.log" 2>&1 && pass "networkPolicy.http set to the probe pod only" || fail "networkPolicy upgrade"
+  sleep 15; kc -n "$NS" delete pod keycloak-1 --wait=true >/dev/null 2>&1; waitfor 60 kc_settled; sleep 20
+  echo "EVIDENCE NetworkPolicies: $(kc -n "$NS" get networkpolicy -o name | tr '\n' ' ')"
+  echo "EVIDENCE cluster view lines of keycloak-0 (last 2): $(kc -n "$NS" logs keycloak-0 2>/dev/null | grep -E 'Received new cluster view' | tail -2 | sed 's/.*Received new cluster view/Received new cluster view/' | tr '\n' '|')"
+  echo "EVIDENCE a client that is not listed: $(kc -n "$NS" run other --image=alpine:3.21 --restart=Never --rm -i --command -- sh -c 'apk add --no-cache curl >/dev/null 2>&1; curl -s -m 5 -o /dev/null -w "%{http_code}" http://keycloak-service:8080/realms/master || true' 2>&1 | tail -1) (000 = timed out, so the policy is enforced)"
+  echo "EVIDENCE the listed probe pod still gets: $(kc -n "$NS" exec probe -- sh -c 'tail -n 5 /tmp/probe.log | cut -d" " -f2,3 | sort | uniq -c | tr "\n" ";"')"
+}
 
 has f && { step "PHASE f: provoke the long wait of the default strategy"
   HOLD=60; roll "f1-hold60-default" any "$(other)" 1 "" hold_finalizer
