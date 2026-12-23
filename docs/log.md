@@ -11,7 +11,11 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## Unreleased — `keycloak.image`: 26.8.3-0.2.1, a better set-up mail
+## Unreleased — `keycloak.image`: 26.8.3-0.2.2, a way out of the one-time code page
+
+**keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.2`, pinned by digest: the same Keycloak 26.8.3, only pages change. The one-time code page ends with a way back (or "Cancel and close this window" in the step-up popup), and a sign-in page left open says "This page has expired" instead of "Cookie not found". Keycloak restarts once on upgrade; the database is not migrated.
+
+## 2026-12-23 — 0.15.0 — `keycloak.image`: 26.8.3-0.2.1, a better set-up mail
 
 **keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.1`, pinned by digest: the same Keycloak 26.8.3, only the text of the set-up mail changes. The set-up mail fits people an administrator invited and names the authenticator app. Keycloak restarts once on upgrade; the database is not migrated.
 
