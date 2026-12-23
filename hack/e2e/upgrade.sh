@@ -45,13 +45,14 @@ fail() { echo "FAIL  $*"; FAILS=$((FAILS+1)); }
 check() { local ok=$1; shift; if [ "$ok" = 0 ]; then echo "CHECK PASS  $*"; else echo "CHECK FAIL  $*"; FAILS=$((FAILS+1)); fi; }
 NS=keycloak-system
 DB=keycloak-db
-PF_PID=
+PF_PID= WATCH_PID=
 PORT=$((18000 + RANDOM % 900)); U=http://127.0.0.1:$PORT
 
 cleanup() {
   rc=$?
   echo "== cleanup rc=$rc $(now)"
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null
+  [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/pods.txt" 2>&1
     kc get cluster,backup,scheduledbackup,objectstore,keycloak -A -o yaml 2>&1 | grep -v '^\s*\(data\|ACCESS\)' > "$OUT/objects.yaml"
@@ -428,6 +429,20 @@ sleep 20
 R=$(kc -n "$NS" get pod -l app.kubernetes.io/name=keycloak-operator -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')
 [ "$R" = 0 ] && check 0 "the previous release's operator runs next to the CRDs the downgrade left (no restart)" || check 1 "the old operator restarted $R times against the CRDs left by the downgrade"
 T_RB=$(date +%s)
+# While the restore runs: a sign-in every few seconds through the Service (each try with its own port-forward, so a replaced pod does not end it), and the
+# definition of the recovered database's pod, once per pod: CloudNativePG replaces it after Keycloak has connected.
+signin_watch() {
+  local c p uid seen=""
+  while [ ! -f "$WK/watch-stop" ]; do
+    kc -n "$NS" port-forward svc/keycloak-service $((PORT + 1)):8080 > /dev/null 2>&1 & p=$!
+    sleep 1.5; c=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -d @"$WK/admin-cred" "http://127.0.0.1:$((PORT + 1))/realms/master/protocol/openid-connect/token" || true)
+    kill $p 2>/dev/null || true; wait $p 2>/dev/null || true
+    echo "$(date +%s) $c $(kc -n "$NS" get pod keycloak-0 -o json 2>/dev/null | jq -r '[.status.conditions[]? | select(.type == "Ready").status][0] // "none"') $(kc -n "$NS" get pod keycloak-0 -o jsonpath='{.metadata.uid}' 2>/dev/null | cut -c1-8)" >> "$WK/signins.log"
+    uid=$(kc -n "$NS" get pod keycloak-db-restored-1 -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+    if [ -n "$uid" ] && [ "$uid" != "$seen" ]; then seen=$uid; kc -n "$NS" get pod keycloak-db-restored-1 -o json | jq -S '{annotations: .metadata.annotations, labels: .metadata.labels, spec: .spec}' > "$WK/dbpod-$(date +%s).json"; fi
+    sleep 1
+  done; }
+rm -f "$WK/watch-stop" "$WK/signins.log" "$WK"/dbpod-*.json; signin_watch & WATCH_PID=$!
 hm upgrade keycloak "$REG/keycloak" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/values.yaml" -f "$WK/ondemand.yaml" -f "$WK/rollback-values.yaml" > "$WK/kc3.log" 2>&1 \
   && pass "helm upgrade keycloak back to the released $PREV_CHART_VERSION with recovery.* and serve: recovery" || { tail -20 "$WK/kc3.log"; die "keycloak chart rollback upgrade"; }
 waitfor 240 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && check 0 "the recovery Cluster is Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
@@ -443,6 +458,12 @@ if waitfor 240 rolled "${PREV_IMAGE##*@}"; then
   REFUSED=0; until [ "$(curl -s -o /dev/null -w '%{http_code}' -d @"$WK/admin-cred" "$U/realms/master/protocol/openid-connect/token")" = 200 ]; do REFUSED=$((REFUSED + 1)); [ "$REFUSED" -ge 10 ] && break; sleep 2; done
   echo "EVIDENCE after the rollback: $(($(date +%s) - T_RB)) s from helm upgrade to the first answered sign-in, $REFUSED sign-in(s) refused before it although Keycloak was Ready"
   echo "EVIDENCE why the recovered database restarted: $(kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=-1 2>/dev/null | grep keycloak-db-restored | jq -rR 'fromjson? | select(.reason) | "\(.msg): \(.reason)"' | sort | uniq -c | tr '\n' ';' | cut -c1-600)"
+  touch "$WK/watch-stop"; wait "$WATCH_PID" 2>/dev/null || true
+  echo "EVIDENCE sign-ins during the restore (seconds after helm upgrade, answer, Keycloak pod Ready, pod), one line per change:"
+  awk -v t="$T_RB" '{k = $2 " " $3 " " $4} k != l {printf "EVIDENCE   +%ds %s\n", $1 - t, k; l = k}' "$WK/signins.log"
+  set -- "$WK"/dbpod-*.json
+  echo "EVIDENCE the recovered database's pod was created $# time(s); what changed in its definition:"
+  while [ $# -ge 2 ]; do diff "$1" "$2" | grep '^[<>]' | cut -c1-900 | sed 's/^/EVIDENCE   /' | sed -n 1,30p || true; shift; done
   [ "$REFUSED" -le 3 ] && check 0 "Keycloak answers sign-ins on the recovered database" || check 1 "$REFUSED sign-ins refused on the recovered database"
   V2=$(server_version); echo "EVIDENCE server version after the rollback: $V2"
   [ "$V2" = "$PREV_VER" ] && check 0 "the server reports $PREV_VER" || check 1 "server reports $V2, want $PREV_VER"
