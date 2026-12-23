@@ -84,13 +84,14 @@ pf_stop() { [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null; PF_PID=; }
 pf_start() {
   pf_stop
   kc -n "$NS" port-forward pod/keycloak-0 "$PORT":8080 > "$WK/pf.log" 2>&1 & PF_PID=$!
-  waitfor 24 curl -s -o /dev/null "$U/realms/master"
+  # -f: an error answer of a server that is still starting is not "up"
+  waitfor 24 curl -fs -o /dev/null "$U/realms/master"
 }
 admin_cred() { kc -n "$NS" get secret keycloak-bootstrap-admin -o json | jq -j '"client_id=admin-cli&grant_type=password&username=\(.data.username|@base64d)&password=\(.data.password|@base64d)"' > "$WK/admin-cred"; }
 admin_login() { curl -s -d @"$WK/admin-cred" "$U/realms/master/protocol/openid-connect/token" | jq -r '"Authorization: Bearer \(.access_token)"' > "$WK/hdr"; }
 # api METHOD PATH [curl args]: prints the HTTP status, the body is in $WK/body
 api() { local m=$1 p=$2; shift 2; admin_login; curl -s -o "$WK/body" -w '%{http_code}' -X "$m" -H @"$WK/hdr" -H 'Content-Type: application/json' "$@" "$U$p"; }
-server_version() { api GET /admin/serverinfo >/dev/null; jq -r '.systemInfo.version' "$WK/body"; }
+server_version() { local c; c=$(api GET /admin/serverinfo); jq -r --arg c "$c" '.systemInfo.version // "no version, HTTP \($c)"' "$WK/body"; }
 # the realm fields the upgrade must not change
 realm_fields() { api GET /admin/realms/upg >/dev/null; jq -S '{ssoSessionMaxLifespan,ssoSessionIdleTimeout,accessTokenLifespan,rememberMe,passwordPolicy,bruteForceProtected,failureFactor,waitIncrementSeconds,maxFailureWaitSeconds,permanentLockout}' "$WK/body"; }
 # user password grant for realm upg; refresh token (if any) to the file $1. Prints the HTTP status.
