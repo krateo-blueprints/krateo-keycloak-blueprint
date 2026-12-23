@@ -45,13 +45,14 @@ fail() { echo "FAIL  $*"; FAILS=$((FAILS+1)); }
 check() { local ok=$1; shift; if [ "$ok" = 0 ]; then echo "CHECK PASS  $*"; else echo "CHECK FAIL  $*"; FAILS=$((FAILS+1)); fi; }
 NS=keycloak-system
 DB=keycloak-db
-PF_PID=
+PF_PID= WATCH_PID=
 PORT=$((18000 + RANDOM % 900)); U=http://127.0.0.1:$PORT
 
 cleanup() {
   rc=$?
   echo "== cleanup rc=$rc $(now)"
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null
+  [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/pods.txt" 2>&1
     kc get cluster,backup,scheduledbackup,objectstore,keycloak -A -o yaml 2>&1 | grep -v '^\s*\(data\|ACCESS\)' > "$OUT/objects.yaml"
@@ -60,7 +61,7 @@ cleanup() {
       kc -n "$NS" logs deploy/keycloak-operator --tail=200 > "$OUT/keycloak-operator.log" 2>&1
       kc -n "$NS" logs keycloak-0 --tail=300 > "$OUT/keycloak.log" 2>&1
       kc -n cnpg-system logs deploy/plugin-barman-cloud --tail=150 > "$OUT/plugin.log" 2>&1
-      kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=200 > "$OUT/cnpg-operator.log" 2>&1
+      kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=3000 > "$OUT/cnpg-operator.log" 2>&1
       for p in $(kc -n "$NS" get pods -o name 2>/dev/null | grep "$DB"); do
         kc -n "$NS" logs "$p" --all-containers --tail=120 > "$OUT/$(basename "$p").log" 2>&1
       done
@@ -84,13 +85,14 @@ pf_stop() { [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null; PF_PID=; }
 pf_start() {
   pf_stop
   kc -n "$NS" port-forward pod/keycloak-0 "$PORT":8080 > "$WK/pf.log" 2>&1 & PF_PID=$!
-  waitfor 24 curl -s -o /dev/null "$U/realms/master"
+  # -f: an error answer of a server that is still starting is not "up"
+  waitfor 24 curl -fs -o /dev/null "$U/realms/master"
 }
 admin_cred() { kc -n "$NS" get secret keycloak-bootstrap-admin -o json | jq -j '"client_id=admin-cli&grant_type=password&username=\(.data.username|@base64d)&password=\(.data.password|@base64d)"' > "$WK/admin-cred"; }
 admin_login() { curl -s -d @"$WK/admin-cred" "$U/realms/master/protocol/openid-connect/token" | jq -r '"Authorization: Bearer \(.access_token)"' > "$WK/hdr"; }
 # api METHOD PATH [curl args]: prints the HTTP status, the body is in $WK/body
 api() { local m=$1 p=$2; shift 2; admin_login; curl -s -o "$WK/body" -w '%{http_code}' -X "$m" -H @"$WK/hdr" -H 'Content-Type: application/json' "$@" "$U$p"; }
-server_version() { api GET /admin/serverinfo >/dev/null; jq -r '.systemInfo.version' "$WK/body"; }
+server_version() { local c; c=$(api GET /admin/serverinfo); jq -r --arg c "$c" '.systemInfo.version // "no version, HTTP \($c)"' "$WK/body"; }
 # the realm fields the upgrade must not change
 realm_fields() { api GET /admin/realms/upg >/dev/null; jq -S '{ssoSessionMaxLifespan,ssoSessionIdleTimeout,accessTokenLifespan,rememberMe,passwordPolicy,bruteForceProtected,failureFactor,waitIncrementSeconds,maxFailureWaitSeconds,permanentLockout}' "$WK/body"; }
 # user password grant for realm upg; refresh token (if any) to the file $1. Prints the HTTP status.
@@ -354,6 +356,38 @@ waitfor 120 backup_named post-upgrade && check 0 "a NEW base backup completed af
 pf_stop
 
 # ---------------------------------------------------------------------------------------------------------------------------
+if [ "$PREV_VER" = "$TARGET_VER" ] && [ "$MIG_PRE" = "$MIG_POST" ]; then
+  step "THE SHORT WAY BACK (same Keycloak version, no migration): the released $PREV_CHART_VERSION on the SAME database, no restore, and forward again"
+  pf_start || { cat "$WK/pf.log"; die "port-forward before the short way back"; }
+  c=$(otp_login); jq -r .refresh_token "$WK/otp-login.json" | tr -d '\n' > "$WK/refresh-token-3"; [ "$c" = 200 ] && pass "a live session before going back" || fail "sign-in before going back -> $c"
+  pf_stop
+  still_signed_in() { curl -s -o "$WK/refresh.json" -w '%{http_code}' "$U/realms/upg/protocol/openid-connect/token" --data-urlencode "grant_type=refresh_token" --data-urlencode "client_id=upg-app" \
+    --data-urlencode "client_secret@$WK/client-secret" --data-urlencode "refresh_token@$WK/refresh-token-3"; jq -j '.refresh_token // empty' "$WK/refresh.json" > "$WK/refresh-token-4"; [ -s "$WK/refresh-token-4" ] && mv "$WK/refresh-token-4" "$WK/refresh-token-3"; }
+  same_db() { # same_db TEXT: what holds after each of the two rolls
+    local c m
+    [ "$(kc -n "$NS" get keycloak keycloak -o jsonpath='{.spec.db.host}')" = "$DB_HOST" ] && check 0 "$1: Keycloak still uses the main database" || check 1 "$1: Keycloak's database host changed"
+    m=$(migration $DB); [ "$m" = "$MIG_POST" ] && check 0 "$1: migration_model unchanged ($m)" || check 1 "$1: migration_model is $m, want $MIG_POST"
+    pf_start || { cat "$WK/pf.log"; die "$1: port-forward"; }
+    realm_fields > "$WK/realm-back.json"; cmp -s "$WK/realm-post.json" "$WK/realm-back.json" && check 0 "$1: realm fields IDENTICAL" || check 1 "$1: realm fields differ"
+    c=$(still_signed_in); [ "$c" = 200 ] && check 0 "$1: the person from before is still signed in" || check 1 "$1: the live session -> $c"
+    c=$(otp_login); [ "$c" = 200 ] && check 0 "$1: a new sign-in works" || check 1 "$1: a new sign-in -> $c"
+    pf_stop
+  }
+  DB_HOST=$(kc -n "$NS" get keycloak keycloak -o jsonpath='{.spec.db.host}')
+  hm upgrade keycloak-operator "$REG/keycloak-operator" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/op-values.yaml" > "$WK/op-sb.log" 2>&1 && pass "operator chart back to $PREV_CHART_VERSION" || { tail -20 "$WK/op-sb.log"; die "operator, short way back"; }
+  kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null || die "operator rollout, short way back"
+  hm upgrade keycloak "$REG/keycloak" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/values.yaml" -f "$WK/ondemand.yaml" > "$WK/kc-sb.log" 2>&1 && pass "keycloak chart back to $PREV_CHART_VERSION with the same values" || { tail -20 "$WK/kc-sb.log"; die "keycloak, short way back"; }
+  waitfor 240 rolled "${PREV_IMAGE##*@}" && check 0 "back: the old image runs on the database the new one has used, Ready" || { kc -n "$NS" get keycloak,sts,pods; die "short way back: not Ready"; }
+  same_db back
+  hm upgrade keycloak-operator "$WK/operator" -n "$NS" -f "$WK/op-values.yaml" > "$WK/op-sf.log" 2>&1 && kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null || die "operator, forward again"
+  hm upgrade keycloak "$WK/keycloak" -n "$NS" -f "$WK/values.yaml" -f "$WK/ondemand.yaml" --set keycloak.image="$TARGET_IMAGE" > "$WK/kc-sf.log" 2>&1 || { tail -20 "$WK/kc-sf.log"; die "keycloak, forward again"; }
+  waitfor 240 rolled "$TARGET_DIGEST" && check 0 "forward again: the new image is Ready" || { kc -n "$NS" get keycloak,sts,pods; die "forward again: not Ready"; }
+  same_db "forward again"
+else
+  echo "EVIDENCE short way back not tried: Keycloak $PREV_VER -> $TARGET_VER, migration_model $MIG_PRE -> $MIG_POST; only the restore below leads back"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------------------
 step "ROLLBACK (mandatory): both charts back to the RELEASED $PREV_CHART_VERSION from the registry, with recovery.* (target T_PRE) and serve: recovery"
 # Exactly the path an operator takes: the same explicit values plus the recovery block, no keycloak.image (the released chart's own
 # image is the old server), the recovery Cluster is a SECOND Cluster next to the upgraded main one, which is kept.
@@ -394,6 +428,21 @@ done
 sleep 20
 R=$(kc -n "$NS" get pod -l app.kubernetes.io/name=keycloak-operator -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')
 [ "$R" = 0 ] && check 0 "the previous release's operator runs next to the CRDs the downgrade left (no restart)" || check 1 "the old operator restarted $R times against the CRDs left by the downgrade"
+T_RB=$(date +%s)
+# While the restore runs: a sign-in every few seconds through the Service (each try with its own port-forward, so a replaced pod does not end it), and the
+# definition of the recovered database's pod, once per pod: CloudNativePG replaces it after Keycloak has connected.
+signin_watch() {
+  local c p uid seen=""
+  while [ ! -f "$WK/watch-stop" ]; do
+    kc -n "$NS" port-forward svc/keycloak-service $((PORT + 1)):8080 > /dev/null 2>&1 & p=$!
+    sleep 1.5; c=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -d @"$WK/admin-cred" "http://127.0.0.1:$((PORT + 1))/realms/master/protocol/openid-connect/token" || true)
+    kill $p 2>/dev/null || true; wait $p 2>/dev/null || true
+    echo "$(date +%s) $c $(kc -n "$NS" get pod keycloak-0 -o json 2>/dev/null | jq -r '[.status.conditions[]? | select(.type == "Ready").status][0] // "none"') $(kc -n "$NS" get pod keycloak-0 -o jsonpath='{.metadata.uid}' 2>/dev/null | cut -c1-8)" >> "$WK/signins.log"
+    uid=$(kc -n "$NS" get pod keycloak-db-restored-1 -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+    if [ -n "$uid" ] && [ "$uid" != "$seen" ]; then seen=$uid; kc -n "$NS" get pod keycloak-db-restored-1 -o json | jq -S '{annotations: .metadata.annotations, labels: .metadata.labels, spec: .spec}' > "$WK/dbpod-$(date +%s).json"; fi
+    sleep 1
+  done; }
+rm -f "$WK/watch-stop" "$WK/signins.log" "$WK"/dbpod-*.json; signin_watch & WATCH_PID=$!
 hm upgrade keycloak "$REG/keycloak" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/values.yaml" -f "$WK/ondemand.yaml" -f "$WK/rollback-values.yaml" > "$WK/kc3.log" 2>&1 \
   && pass "helm upgrade keycloak back to the released $PREV_CHART_VERSION with recovery.* and serve: recovery" || { tail -20 "$WK/kc3.log"; die "keycloak chart rollback upgrade"; }
 waitfor 240 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && check 0 "the recovery Cluster is Ready" || { kc -n "$NS" get cluster,pods; die "recovery Cluster not Ready"; }
@@ -404,6 +453,18 @@ kc_db() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.spec.db.host,.spe
 if waitfor 240 rolled "${PREV_IMAGE##*@}"; then
   check 0 "Keycloak $PREV_VER (the released image) is Ready on the recovery Cluster"
   pf_start || die "port-forward (rolled back)"
+  # The recovered database restarts once by itself after Keycloak has connected (CloudNativePG, "Upgrading instance"): Keycloak is Ready, but a connection it
+  # still holds is dead, so a first request can be refused. Counted, not hidden: more than a few would be a fault.
+  REFUSED=0; until [ "$(curl -s -o /dev/null -w '%{http_code}' -d @"$WK/admin-cred" "$U/realms/master/protocol/openid-connect/token")" = 200 ]; do REFUSED=$((REFUSED + 1)); [ "$REFUSED" -ge 10 ] && break; sleep 2; done
+  echo "EVIDENCE after the rollback: $(($(date +%s) - T_RB)) s from helm upgrade to the first answered sign-in, $REFUSED sign-in(s) refused before it although Keycloak was Ready"
+  echo "EVIDENCE why the recovered database restarted: $(kc -n cnpg-system logs deploy/cnpg-cloudnative-pg --tail=-1 2>/dev/null | grep keycloak-db-restored | jq -rR 'fromjson? | select(.reason) | "\(.msg): \(.reason)"' | sort | uniq -c | tr '\n' ';' | cut -c1-600)"
+  touch "$WK/watch-stop"; wait "$WATCH_PID" 2>/dev/null || true
+  echo "EVIDENCE sign-ins during the restore (seconds after helm upgrade, answer, Keycloak pod Ready, pod), one line per change:"
+  awk -v t="$T_RB" '{k = $2 " " $3 " " $4} k != l {printf "EVIDENCE   +%ds %s\n", $1 - t, k; l = k}' "$WK/signins.log"
+  set -- "$WK"/dbpod-*.json
+  echo "EVIDENCE the recovered database's pod was created $# time(s); what changed in its definition:"
+  while [ $# -ge 2 ]; do diff "$1" "$2" | grep '^[<>]' | cut -c1-900 | sed 's/^/EVIDENCE   /' | sed -n 1,30p || true; shift; done
+  [ "$REFUSED" -le 3 ] && check 0 "Keycloak answers sign-ins on the recovered database" || check 1 "$REFUSED sign-ins refused on the recovered database"
   V2=$(server_version); echo "EVIDENCE server version after the rollback: $V2"
   [ "$V2" = "$PREV_VER" ] && check 0 "the server reports $PREV_VER" || check 1 "server reports $V2, want $PREV_VER"
   realm_fields > "$WK/realm-rb.json"; echo "EVIDENCE realm fields after the rollback: $(jq -c . "$WK/realm-rb.json")"
