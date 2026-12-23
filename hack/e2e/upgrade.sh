@@ -11,6 +11,7 @@
 #   -> ROLLBACK (Keycloak DB migrations are one-way, so rollback is restore + serve + the old image): BOTH charts back to the
 #      released ones, with db.cloudnativepg.recovery (target.time=T) and serve: recovery; the recovery Cluster's migration_model is
 #      the OLD one, the old Keycloak serves from it, realm fields equal the pre-upgrade record, the original password signs in,
+#      a person with a code app signs in with the password AND the code of that app (removed from the main database in the meantime),
 #      the upgraded main Cluster is kept and untouched. Prints the exact values as a ROLLBACK-RECIPE block.
 #
 # Seeding is TEST-ONLY out-of-band setup through the Keycloak admin REST API. Why not the config KOG: it needs oasgen-provider, the
@@ -99,6 +100,35 @@ user_login() {
     --data-urlencode "username=upg-user" --data-urlencode "password@$2" --data-urlencode "scope=openid"
   [ -n "${1:-}" ] && jq -j '.refresh_token // empty' "$WK/login.json" > "$1"
 }
+# otp_code: the code of the seeded app for the current 30 s step, one this run has not sent yet (Keycloak refuses a code twice)
+otp_code() {
+  python3 - "$WK/otp-seed" "$WK/otp-step" <<'PY'
+import hashlib, hmac, os, struct, sys, time
+seed, last = open(sys.argv[1], "rb").read(), sys.argv[2]
+while True:
+    step = int(time.time() // 30)
+    if not os.path.exists(last) or open(last).read() != str(step): break
+    time.sleep(1)
+open(last, "w").write(str(step))
+h = hmac.new(seed, struct.pack(">Q", step), hashlib.sha1).digest(); o = h[-1] & 15
+print("%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** 6), end="")
+PY
+}
+# otp_login [code]: password grant of the person with the code app. Prints the HTTP status.
+otp_login() {
+  local a=(); if [ "${1:-}" = code ]; then otp_code > "$WK/otp-code"; a=(--data-urlencode "totp@$WK/otp-code"); fi
+  curl -s -o "$WK/otp-login.json" -w '%{http_code}' "$U/realms/upg/protocol/openid-connect/token" \
+    --data-urlencode "grant_type=password" --data-urlencode "client_id=upg-app" --data-urlencode "client_secret@$WK/client-secret" \
+    --data-urlencode "username=upg-otp" --data-urlencode "password@$WK/user-pw" --data-urlencode "scope=openid" "${a[@]}"
+  rm -f "$WK/otp-code"
+}
+# otp_refused: the password alone, without the code. "refused" only for Keycloak's answer to wrong or missing credentials (400 invalid_grant for a
+# missing code, 401 for a wrong password; an unfinished account is also a 400, with another text) and without a token; else the status and the text.
+otp_refused() {
+  local c; c=$(otp_login)
+  jq -r --arg c "$c" 'if .error == "invalid_grant" and .error_description == "Invalid user credentials" and (has("access_token") | not) then "refused" else "\($c) \(.error // "") \(.error_description // "")" end' "$WK/otp-login.json"
+}
+otp_apps() { api GET "/admin/realms/upg/users/$OTPID/credentials" >/dev/null; jq -c '[.[]|select(.type=="otp")|.id]' "$WK/body"; }
 migration() { sql "$1" "select id||' '||version from migration_model order by update_time desc limit 1"; }
 vlt() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }   # $1 <= $2 as versions
 cr_ready() { kc -n "$NS" get keycloak keycloak -o json | jq -e '[.status.conditions[]?|select(.type=="Ready" and .status=="True")]|length==1'; }
@@ -195,6 +225,16 @@ c=$(api POST /admin/realms/upg/users --data-binary @"$WK/user.json"); rm -f "$WK
 api GET "/admin/realms/upg/users?username=upg-user&exact=true" >/dev/null; UID_=$(jq -r '.[0].id' "$WK/body")
 c=$(api PUT /admin/realms/upg/users/$UID_/groups/$GID); [ "$c" = 204 ] && pass "user added to /team-a" || die "group membership -> $c"
 c=$(user_login "$WK/refresh-token" "$WK/user-pw"); [ "$c" = 200 ] && [ -s "$WK/refresh-token" ] && pass "user signed in (password grant): a LIVE session, refresh token kept" || die "user sign-in -> $c"
+
+# a second person with the same password and a code app
+printf %s "$(newsecret 10)" > "$WK/otp-seed"
+jq -n --rawfile pw "$WK/user-pw" --rawfile seed "$WK/otp-seed" '{username:"upg-otp",enabled:true,email:"upg-otp@example.invalid",emailVerified:true,firstName:"Upg",lastName:"Otp",
+  credentials:[{type:"password",value:$pw,temporary:false},{type:"otp",userLabel:"app",secretData:({value:$seed}|tojson),credentialData:({subType:"totp",digits:6,period:30,algorithm:"HmacSHA1",counter:0}|tojson)}]}' > "$WK/user.json"
+c=$(api POST /admin/realms/upg/users --data-binary @"$WK/user.json"); rm -f "$WK/user.json"; [ "$c" = 201 ] && pass "user upg-otp created with a password and a code app" || die "create upg-otp -> $c"
+api GET "/admin/realms/upg/users?username=upg-otp&exact=true" >/dev/null; OTPID=$(jq -r '.[0].id' "$WK/body")
+OTP_PRE=$(otp_apps); [ "$(jq length <<<"$OTP_PRE")" = 1 ] && pass "control: Keycloak holds exactly one code app of upg-otp" || die "code apps of upg-otp: $OTP_PRE"
+c=$(otp_refused); [ "$c" = refused ] && pass "control: without the code upg-otp is refused (invalid credentials)" || fail "upg-otp without the code -> $c, want refused"
+c=$(otp_login code); [ "$c" = 200 ] && pass "upg-otp signs in with the password and the code" || die "upg-otp with the code -> $c"
 
 # ---------------------------------------------------------------------------------------------------------------------------
 step "base backup before the upgrade"
@@ -300,6 +340,11 @@ c=$(api PUT /admin/realms/upg/users/$UID_/reset-password --data-binary @"$WK/wea
 jq -n --arg v "$(newsecret 12)Bb2#" '{type:"password",value:$v,temporary:false}' > "$WK/ok.json"
 c=$(api PUT /admin/realms/upg/users/$UID_/reset-password --data-binary @"$WK/ok.json"); rm -f "$WK/ok.json"
 [ "$c" = 204 ] && check 0 "control: a policy-compliant password is accepted" || check 1 "compliant password answered $c"
+[ "$(otp_apps)" = "$OTP_PRE" ] && check 0 "the code app of upg-otp is the same one" || check 1 "the code apps of upg-otp changed"
+c=$(otp_refused); c2=$(otp_login code); [ "$c/$c2" = refused/200 ] && check 0 "upg-otp: refused without the code, signed in with it" || check 1 "upg-otp without/with the code -> $c/$c2, want refused/200"
+# the main database loses the app now, so that after the restore it can only come from the backup
+c=$(api DELETE "/admin/realms/upg/users/$OTPID/credentials/$(jq -r '.[0]' <<<"$OTP_PRE")"); c2=$(otp_login)
+[ "$c/$c2/$(otp_apps)" = "204/200/[]" ] && check 0 "control: the app is removed after the restore point: the password alone is enough now" || check 1 "removing the app -> $c, sign-in without a code -> $c2"
 jq -e '.bruteForceProtected==true and .failureFactor==5 and .waitIncrementSeconds==900 and .maxFailureWaitSeconds==43200 and .permanentLockout==false' "$WK/realm-post.json" >/dev/null \
   && check 0 "brute force protection still on (read back: failureFactor 5, wait 900, max 43200, no permanent lockout)" || check 1 "brute force settings changed"
 api GET /admin/realms/upg/attack-detection/brute-force/users/$UID_ >/dev/null; echo "EVIDENCE brute-force status of the user: $(jq -c . "$WK/body" | cut -c1-120)"
@@ -364,6 +409,8 @@ if waitfor 240 rolled "${PREV_IMAGE##*@}"; then
   realm_fields > "$WK/realm-rb.json"; echo "EVIDENCE realm fields after the rollback: $(jq -c . "$WK/realm-rb.json")"
   cmp -s "$WK/realm-pre.json" "$WK/realm-rb.json" && check 0 "realm upg fields equal the PRE-upgrade record" || { check 1 "realm upg fields differ from the pre-upgrade record"; diff "$WK/realm-pre.json" "$WK/realm-rb.json"; }
   c=$(user_login "" "$WK/user-pw"); [ "$c" = 200 ] && check 0 "the user signs in with the PRE-upgrade password" || check 1 "sign-in after the rollback -> $c"
+  [ "$(otp_apps)" = "$OTP_PRE" ] && check 0 "restored: the code app of upg-otp is back, the same one" || check 1 "restored: the code apps of upg-otp are not the ones from before"
+  c=$(otp_refused); c2=$(otp_login code); [ "$c/$c2" = refused/200 ] && check 0 "restored: upg-otp is refused without the code and signs in with the password and the code of the same app" || check 1 "restored: upg-otp without/with the code -> $c/$c2, want refused/200"
   pf_stop
 else
   check 1 "Keycloak $PREV_VER did not come Ready on the recovery Cluster"; kc -n "$NS" get keycloak,sts,pods; kc -n "$NS" logs keycloak-0 --tail=60 | cut -c1-300
