@@ -23,7 +23,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${CLUSTER_NAME:-kc-update-e2e}
 CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.28.3}
 PREV_CHART_VERSION=${PREV_CHART_VERSION:-0.14.0}
-PHASES=${PHASES:-"a c b d f e"}
+PHASES=${PHASES:-"g f d e a c b"}
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
 WK=$(mktemp -d); KCFG=$(mktemp)
 export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
@@ -218,11 +218,20 @@ print(f"WATCH [{label}] pod and StatefulSet changes (seconds after the helm upgr
 for l in open(watch):
     t, rest = l.split(" ", 1)
     print(f"  +{int(t)-t0:4d} s  {rest.rstrip()}")
+import datetime
+def off(line):
+    m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", line)
+    return int(datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()) - t0 if m else None
+first = {}
+for l in open(oplog):
+    for k in ("scaling down", "scaling up", "Creating Update Job", "Rolling Update not possible", "Error reconciling"):
+        if k in l and k not in first and off(l) is not None: first[k] = off(l)
+print(f"OPERATOR [{label}] first lines (seconds after the helm upgrade): " + ", ".join(f"{k}: +{v} s" for k, v in first.items()))
 keys = re.compile(r"update|strateg|scal|replica|recreat|job|compat|image|rolling|stateful|revision|watch|connect|error|warn", re.I)
 print(f"OPERATOR [{label}] log lines at the turning points:")
 n = 0
 for l in open(oplog):
-    if keys.search(l):
+    if keys.search(l) and "Hash is equals" not in l:
         print("  " + l.rstrip()[:260]); n += 1
         if n >= 70: print("  ..."); break
 PY
@@ -270,6 +279,47 @@ cut_hold() {
   sleep $((CUT-FREE))
   docker exec "$node" iptables -D INPUT -s "$ip" -p tcp --dport 6443 -j DROP && echo "HOOK operator packets allowed again at $(date +%s)"
 }
+
+# Silent loss of the operator's watch: DROP (both directions, no reset) of the operator pod's ESTABLISHED connections to the API server that
+# exist at this moment, matched by source port; no rule for new connections, which keep working. The rules stay until $1 settles or 600 s are over.
+CUTRULES=$WK/cutrules
+cut_established() {
+  local node=$NAME-control-plane ip n=0 peer port
+  ip=$(kc -n "$NS" get pod -l app.kubernetes.io/name=keycloak-operator -o jsonpath='{.items[0].status.podIP}')
+  : > "$CUTRULES"
+  for peer in $(docker exec "$node" ss -Htn state established '( sport = :6443 )' | awk '{print $4}' | grep "^$ip:" ); do
+    port=${peer##*:}
+    docker exec "$node" iptables -I INPUT -s "$ip" -p tcp --sport "$port" --dport 6443 -j DROP && echo "-s $ip -p tcp --sport $port --dport 6443" >> "$CUTRULES"
+    docker exec "$node" iptables -I OUTPUT -d "$ip" -p tcp --dport "$port" --sport 6443 -j DROP && echo "-d $ip -p tcp --dport $port --sport 6443" >> "$CUTRULES.out"
+    n=$((n+1))
+  done
+  echo "HOOK $n established connections of the operator to the API server are dropped silently at $(date +%s); new connections are not touched"
+}
+uncut_established() {
+  local node=$NAME-control-plane r
+  while read -r r; do docker exec "$node" iptables -D INPUT $r 2>/dev/null; done < "$CUTRULES" 2>/dev/null
+  while read -r r; do docker exec "$node" iptables -D OUTPUT $r 2>/dev/null; done < "$CUTRULES.out" 2>/dev/null
+  : > "$CUTRULES"; : > "$CUTRULES.out"
+  echo "HOOK silent drop removed at $(date +%s)"
+}
+wait_settled_or() { local t=0; until kc_settled; do sleep 2; t=$((t+2)); [ $t -ge "$1" ] && return; done; }
+# g1/g2: right after the old pod starts to end (held by a finalizer for the moment), the established connections die, then the old pod goes
+cut_at_scaledown() {
+  [ "$1" = pre ] && { add_finalizer; : > "$CUTRULES.out"; return; }
+  wait_terminating || return
+  cut_established; drop_finalizer
+  wait_settled_or 600; uncut_established
+}
+# g3/g4: the established connections die $BEFORE s before the roll starts, then the image changes
+cut_before_roll() {
+  [ "$1" = pre ] && { : > "$CUTRULES.out"; cut_established; sleep "$BEFORE"; echo "HOOK $BEFORE s with a dead watch, the image changes now ($(date +%s))"; return; }
+  wait_settled_or 600; uncut_established
+}
+has g && { step "PHASE g: the operator's watch dies silently (established connections dropped, new ones work)"
+  roll "g1-silent-at-scaledown-default" any "$(other)" 1 "" cut_at_scaledown
+  roll "g2-silent-at-scaledown-auto" any "$(other)" 1 Auto cut_at_scaledown
+  BEFORE=120; roll "g3-silent-before-roll-default" any "$(other)" 1 "" cut_before_roll
+  BEFORE=120; roll "g4-silent-before-roll-auto" any "$(other)" 1 Auto cut_before_roll; }
 
 has f && { step "PHASE f: provoke the long wait of the default strategy"
   HOLD=60; roll "f1-hold60-default" any "$(other)" 1 "" hold_finalizer
