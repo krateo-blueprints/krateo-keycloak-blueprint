@@ -122,6 +122,12 @@ otp_login() {
     --data-urlencode "username=upg-otp" --data-urlencode "password@$WK/user-pw" --data-urlencode "scope=openid" "${a[@]}"
   rm -f "$WK/otp-code"
 }
+# otp_refused: the password alone, without the code. "refused" only for Keycloak's answer to wrong or missing credentials (400 invalid_grant for a
+# missing code, 401 for a wrong password; an unfinished account is also a 400, with another text) and without a token; else the status and the text.
+otp_refused() {
+  local c; c=$(otp_login)
+  jq -r --arg c "$c" 'if .error == "invalid_grant" and .error_description == "Invalid user credentials" and (has("access_token") | not) then "refused" else "\($c) \(.error // "") \(.error_description // "")" end' "$WK/otp-login.json"
+}
 otp_apps() { api GET "/admin/realms/upg/users/$OTPID/credentials" >/dev/null; jq -c '[.[]|select(.type=="otp")|.id]' "$WK/body"; }
 migration() { sql "$1" "select id||' '||version from migration_model order by update_time desc limit 1"; }
 vlt() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }   # $1 <= $2 as versions
@@ -227,7 +233,7 @@ jq -n --rawfile pw "$WK/user-pw" --rawfile seed "$WK/otp-seed" '{username:"upg-o
 c=$(api POST /admin/realms/upg/users --data-binary @"$WK/user.json"); rm -f "$WK/user.json"; [ "$c" = 201 ] && pass "user upg-otp created with a password and a code app" || die "create upg-otp -> $c"
 api GET "/admin/realms/upg/users?username=upg-otp&exact=true" >/dev/null; OTPID=$(jq -r '.[0].id' "$WK/body")
 OTP_PRE=$(otp_apps); [ "$(jq length <<<"$OTP_PRE")" = 1 ] && pass "control: Keycloak holds exactly one code app of upg-otp" || die "code apps of upg-otp: $OTP_PRE"
-c=$(otp_login); [ "$c" = 401 ] && pass "control: without the code upg-otp is refused (HTTP $c)" || fail "upg-otp without the code -> $c, want 401"
+c=$(otp_refused); [ "$c" = refused ] && pass "control: without the code upg-otp is refused (invalid credentials)" || fail "upg-otp without the code -> $c, want refused"
 c=$(otp_login code); [ "$c" = 200 ] && pass "upg-otp signs in with the password and the code" || die "upg-otp with the code -> $c"
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -335,7 +341,7 @@ jq -n --arg v "$(newsecret 12)Bb2#" '{type:"password",value:$v,temporary:false}'
 c=$(api PUT /admin/realms/upg/users/$UID_/reset-password --data-binary @"$WK/ok.json"); rm -f "$WK/ok.json"
 [ "$c" = 204 ] && check 0 "control: a policy-compliant password is accepted" || check 1 "compliant password answered $c"
 [ "$(otp_apps)" = "$OTP_PRE" ] && check 0 "the code app of upg-otp is the same one" || check 1 "the code apps of upg-otp changed"
-c=$(otp_login); c2=$(otp_login code); [ "$c/$c2" = 401/200 ] && check 0 "upg-otp: refused without the code, signed in with it" || check 1 "upg-otp without/with the code -> $c/$c2, want 401/200"
+c=$(otp_refused); c2=$(otp_login code); [ "$c/$c2" = refused/200 ] && check 0 "upg-otp: refused without the code, signed in with it" || check 1 "upg-otp without/with the code -> $c/$c2, want refused/200"
 # the main database loses the app now, so that after the restore it can only come from the backup
 c=$(api DELETE "/admin/realms/upg/users/$OTPID/credentials/$(jq -r '.[0]' <<<"$OTP_PRE")"); c2=$(otp_login)
 [ "$c/$c2/$(otp_apps)" = "204/200/[]" ] && check 0 "control: the app is removed after the restore point: the password alone is enough now" || check 1 "removing the app -> $c, sign-in without a code -> $c2"
@@ -404,7 +410,7 @@ if waitfor 240 rolled "${PREV_IMAGE##*@}"; then
   cmp -s "$WK/realm-pre.json" "$WK/realm-rb.json" && check 0 "realm upg fields equal the PRE-upgrade record" || { check 1 "realm upg fields differ from the pre-upgrade record"; diff "$WK/realm-pre.json" "$WK/realm-rb.json"; }
   c=$(user_login "" "$WK/user-pw"); [ "$c" = 200 ] && check 0 "the user signs in with the PRE-upgrade password" || check 1 "sign-in after the rollback -> $c"
   [ "$(otp_apps)" = "$OTP_PRE" ] && check 0 "restored: the code app of upg-otp is back, the same one" || check 1 "restored: the code apps of upg-otp are not the ones from before"
-  c=$(otp_login); c2=$(otp_login code); [ "$c/$c2" = 401/200 ] && check 0 "restored: upg-otp is refused without the code and signs in with the password and the code of the same app" || check 1 "restored: upg-otp without/with the code -> $c/$c2, want 401/200"
+  c=$(otp_refused); c2=$(otp_login code); [ "$c/$c2" = refused/200 ] && check 0 "restored: upg-otp is refused without the code and signs in with the password and the code of the same app" || check 1 "restored: upg-otp without/with the code -> $c/$c2, want refused/200"
   pf_stop
 else
   check 1 "Keycloak $PREV_VER did not come Ready on the recovery Cluster"; kc -n "$NS" get keycloak,sts,pods; kc -n "$NS" logs keycloak-0 --tail=60 | cut -c1-300
