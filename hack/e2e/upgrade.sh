@@ -354,6 +354,38 @@ waitfor 120 backup_named post-upgrade && check 0 "a NEW base backup completed af
 pf_stop
 
 # ---------------------------------------------------------------------------------------------------------------------------
+if [ "$PREV_VER" = "$TARGET_VER" ] && [ "$MIG_PRE" = "$MIG_POST" ]; then
+  step "THE SHORT WAY BACK (same Keycloak version, no migration): the released $PREV_CHART_VERSION on the SAME database, no restore, and forward again"
+  pf_start || { cat "$WK/pf.log"; die "port-forward before the short way back"; }
+  c=$(otp_login); jq -r .refresh_token "$WK/otp-login.json" | tr -d '\n' > "$WK/refresh-token-3"; [ "$c" = 200 ] && pass "a live session before going back" || fail "sign-in before going back -> $c"
+  pf_stop
+  still_signed_in() { curl -s -o "$WK/refresh.json" -w '%{http_code}' "$U/realms/upg/protocol/openid-connect/token" --data-urlencode "grant_type=refresh_token" --data-urlencode "client_id=upg-app" \
+    --data-urlencode "client_secret@$WK/client-secret" --data-urlencode "refresh_token@$WK/refresh-token-3"; jq -j '.refresh_token // empty' "$WK/refresh.json" > "$WK/refresh-token-4"; [ -s "$WK/refresh-token-4" ] && mv "$WK/refresh-token-4" "$WK/refresh-token-3"; }
+  same_db() { # same_db TEXT: what holds after each of the two rolls
+    local c m
+    [ "$(kc -n "$NS" get keycloak keycloak -o jsonpath='{.spec.db.host}')" = "$DB_HOST" ] && check 0 "$1: Keycloak still uses the main database" || check 1 "$1: Keycloak's database host changed"
+    m=$(migration $DB); [ "$m" = "$MIG_POST" ] && check 0 "$1: migration_model unchanged ($m)" || check 1 "$1: migration_model is $m, want $MIG_POST"
+    pf_start || { cat "$WK/pf.log"; die "$1: port-forward"; }
+    realm_fields > "$WK/realm-back.json"; cmp -s "$WK/realm-post.json" "$WK/realm-back.json" && check 0 "$1: realm fields IDENTICAL" || check 1 "$1: realm fields differ"
+    c=$(still_signed_in); [ "$c" = 200 ] && check 0 "$1: the person from before is still signed in" || check 1 "$1: the live session -> $c"
+    c=$(otp_login); [ "$c" = 200 ] && check 0 "$1: a new sign-in works" || check 1 "$1: a new sign-in -> $c"
+    pf_stop
+  }
+  DB_HOST=$(kc -n "$NS" get keycloak keycloak -o jsonpath='{.spec.db.host}')
+  hm upgrade keycloak-operator "$REG/keycloak-operator" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/op-values.yaml" > "$WK/op-sb.log" 2>&1 && pass "operator chart back to $PREV_CHART_VERSION" || { tail -20 "$WK/op-sb.log"; die "operator, short way back"; }
+  kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null || die "operator rollout, short way back"
+  hm upgrade keycloak "$REG/keycloak" --version "$PREV_CHART_VERSION" -n "$NS" -f "$WK/values.yaml" -f "$WK/ondemand.yaml" > "$WK/kc-sb.log" 2>&1 && pass "keycloak chart back to $PREV_CHART_VERSION with the same values" || { tail -20 "$WK/kc-sb.log"; die "keycloak, short way back"; }
+  waitfor 240 rolled "${PREV_IMAGE##*@}" && check 0 "back: the old image runs on the database the new one has used, Ready" || { kc -n "$NS" get keycloak,sts,pods; die "short way back: not Ready"; }
+  same_db back
+  hm upgrade keycloak-operator "$WK/operator" -n "$NS" -f "$WK/op-values.yaml" > "$WK/op-sf.log" 2>&1 && kc -n "$NS" rollout status deploy/keycloak-operator --timeout=600s >/dev/null || die "operator, forward again"
+  hm upgrade keycloak "$WK/keycloak" -n "$NS" -f "$WK/values.yaml" -f "$WK/ondemand.yaml" --set keycloak.image="$TARGET_IMAGE" > "$WK/kc-sf.log" 2>&1 || { tail -20 "$WK/kc-sf.log"; die "keycloak, forward again"; }
+  waitfor 240 rolled "$TARGET_DIGEST" && check 0 "forward again: the new image is Ready" || { kc -n "$NS" get keycloak,sts,pods; die "forward again: not Ready"; }
+  same_db "forward again"
+else
+  echo "EVIDENCE short way back not tried: Keycloak $PREV_VER -> $TARGET_VER, migration_model $MIG_PRE -> $MIG_POST; only the restore below leads back"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------------------
 step "ROLLBACK (mandatory): both charts back to the RELEASED $PREV_CHART_VERSION from the registry, with recovery.* (target T_PRE) and serve: recovery"
 # Exactly the path an operator takes: the same explicit values plus the recovery block, no keycloak.image (the released chart's own
 # image is the old server), the recovery Cluster is a SECOND Cluster next to the upgraded main one, which is kept.

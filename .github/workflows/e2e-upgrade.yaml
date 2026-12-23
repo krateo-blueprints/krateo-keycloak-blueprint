@@ -27,7 +27,7 @@ jobs:
   e2e-upgrade:
     name: e2e-upgrade (from ${{ matrix.prev }})
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +47,7 @@ jobs:
           install_only: true
 
       - name: End-to-end (released stack, seed, upgrade, read back, rollback)
-        timeout-minutes: 45
+        timeout-minutes: 60
         env:
           OUT: ${{ runner.temp }}/out
           TARGET_IMAGE: ${{ inputs.target_image }}
