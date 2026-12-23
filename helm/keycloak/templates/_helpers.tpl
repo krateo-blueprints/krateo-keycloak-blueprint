@@ -232,3 +232,10 @@ Input: dict "c" (.Values.db.cloudnativepg).
     {{- end }}
 {{- end -}}
 {{- end -}}
+
+{{- /* The labels the operator puts on every Keycloak pod (the StatefulSet's selector): used by the spread and the PodDisruptionBudget. */ -}}
+{{- define "keycloak.podLabels" -}}
+app: keycloak
+app.kubernetes.io/managed-by: keycloak-operator
+app.kubernetes.io/instance: {{ .Values.keycloak.name }}
+{{- end -}}

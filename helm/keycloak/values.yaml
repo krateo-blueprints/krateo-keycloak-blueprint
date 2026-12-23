@@ -27,6 +27,26 @@ keycloak:
   # (periodSeconds 1, failureThreshold 600, i.e. up to 10 minutes). Raise it on slow nodes when
   # startOptimized is false.
   startupProbe: {}
+  # spec.update: how the operator rolls Keycloak out when the image or the options change.
+  #   strategy "" (the default): nothing is rendered, the operator's own default applies (RecreateOnImageChange: scale to 0, wait, start the new image).
+  #   strategy RecreateOnImageChange: the same, written out.
+  #   strategy Auto: the operator runs a short Job (update-compatibility) that compares the old and the new server; when they are compatible it leaves
+  #     the change to the StatefulSet's rolling update (one instance at a time), otherwise it recreates. Needs the operator to create Jobs (the operator
+  #     chart's Role has it) and to pull the Keycloak image for them.
+  update:
+    strategy: ""
+  # spec.resources of the Keycloak container (standard requests/limits). {} (the default) renders nothing and the operator's own
+  # preset stays (memory request 1700Mi, limit 2Gi). Set requests.cpu to reserve CPU; do not set a CPU limit (the JVM's start is
+  # CPU-bound and a limit only stretches it).
+  resources: {}
+  # With keycloak.instances of 2 or more: a PodDisruptionBudget (maxUnavailable 1) over the Keycloak pods, so that a drain of a node
+  # or any other voluntary eviction takes one pod at a time. Not rendered for one instance (a budget would block every drain).
+  podDisruptionBudget:
+    enabled: true
+  # Where the pods may land. "" (the default) leaves the operator's own spread (over zones, a preference). "DoNotSchedule" renders
+  # the zone preference again and adds a hard rule of at most 1 pod more per node than on any other (maxSkew 1 over kubernetes.io/hostname):
+  # a second pod stays Pending when only one node is free, so use it only on a cluster with at least as many schedulable nodes as instances.
+  spreadOverNodes: ""
 
   http:
     # For production, terminate TLS at Keycloak with a cert Secret. For an

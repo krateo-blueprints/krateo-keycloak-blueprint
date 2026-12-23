@@ -11,6 +11,30 @@
         "hostname": { "type": "string", "pattern": "^https://[^/?#\\s]+(/[^?#\\s]*[^/?#\\s])?$", "description": "Stable external base URL, including the https:// scheme (e.g. https://keycloak.example.com), no trailing slash. Keycloak builds the token issuer from it." },
         "image": { "type": "string", "description": "Keycloak image; defaults to the Krateo Keycloak image pinned by digest. An override must be built with db, health-enabled and metrics-enabled (root path), or set startOptimized: false." },
         "startOptimized": { "type": "boolean", "description": "spec.startOptimized. unset = true for the Krateo image at the root path, false under http.relativePath, unset otherwise. true with http.relativePath is refused." },
+        "resources": {
+          "type": "object",
+          "description": "spec.resources of the Keycloak container. {} renders nothing (the operator's preset: memory 1700Mi request, 2Gi limit). Do not set a CPU limit.",
+          "properties": {
+            "requests": { "type": "object", "additionalProperties": { "type": ["string", "integer", "number"] } },
+            "limits": { "type": "object", "additionalProperties": { "type": ["string", "integer", "number"] } }
+          },
+          "additionalProperties": false
+        },
+        "podDisruptionBudget": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean", "description": "A PodDisruptionBudget with maxUnavailable 1 over the Keycloak pods; rendered only when keycloak.instances is 2 or more." }
+          },
+          "additionalProperties": false
+        },
+        "spreadOverNodes": { "type": "string", "enum": ["", "DoNotSchedule"], "description": "\"\" keeps the operator's own spread. DoNotSchedule adds a hard spread over nodes (maxSkew 1, kubernetes.io/hostname) next to the zone preference." },
+        "update": {
+          "type": "object",
+          "properties": {
+            "strategy": { "type": "string", "enum": ["", "RecreateOnImageChange", "Auto"], "description": "spec.update.strategy. \"\" renders nothing (the operator's default, RecreateOnImageChange); Auto lets the operator decide with an update-compatibility Job whether a rolling update is possible." }
+          },
+          "additionalProperties": false
+        },
         "startupProbe": {
           "type": "object",
           "properties": {
