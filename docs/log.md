@@ -11,7 +11,11 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## Unreleased — `keycloak.image`: 26.8.3-0.2.2, a way out of the one-time code page
+## 2026-12-24 — 0.17.0: `keycloak.image` 26.8.3-0.3.0, Italian next to English
+
+**keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.0`, pinned by digest: the same Keycloak 26.8.3, only pages and mails change. They have Italian texts next to the English ones; a language shows only when the realm lists it (`internationalizationEnabled`, `supportedLocales`), so without these settings everything stays English. A first sign-in through an outside identity provider that cannot be completed ends with one plain sentence. Keycloak restarts once on upgrade; the database is not migrated.
+
+## 2026-12-23 — 0.16.0: `keycloak.image` 26.8.3-0.2.2, a way out of the one-time code page
 
 **keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.2`, pinned by digest: the same Keycloak 26.8.3, only pages change. The one-time code page ends with a way back (or "Cancel and close this window" in the step-up popup), and a sign-in page left open says "This page has expired" instead of "Cookie not found". Keycloak restarts once on upgrade; the database is not migrated.
 
