@@ -357,6 +357,15 @@
             }
           }
         },
+        "update": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How the operator applies a change to the running pods (spec.update). Empty strategy: nothing rendered, the operator's default RecreateOnImageChange applies. revision is required with Explicit and refused with any other strategy.",
+          "properties": {
+            "strategy": { "type": "string", "enum": ["", "RecreateOnImageChange", "Auto", "Explicit"] },
+            "revision": { "type": "string", "maxLength": 253 }
+          }
+        },
         "scheduling": {
           "type": "object",
           "additionalProperties": false,

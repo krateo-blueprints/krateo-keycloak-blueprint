@@ -59,7 +59,7 @@ def strip_key(chart, name, key):
         if ln.startswith(f"  {key}:"):
             skip = True
             continue
-        if skip and (ln.startswith("  #  ") or ln.strip() == "#" or ln.startswith("  #   ")):
+        if skip and (ln.startswith("  #  ") or ln.strip() == "#" or ln.startswith("    ")):
             continue
         skip = False
         keep.append(ln)
@@ -132,9 +132,33 @@ try:
     refused(cur, "affinity not an object", "object", "--set-json", f'{S}={{"affinity":"x"}}')
     refused(cur, "priorityClassName too long", "maxLength", "--set", f"{S}.priorityClassName=" + "p" * 254)
 
+    # ---- update
+    U = "keycloak.update"
+    if "update" in keycloak_spec(default):
+        errors.append("default render has spec.update")
+    rc, empty, _ = helm(cur, "--set-json", f'{U}={{"strategy":"","revision":""}}')
+    if rc or empty != default:
+        errors.append("an empty update differs from the default render")
+    absent = strip_key(CHART, "absent-update", "update")
+    rc, gone, err = helm(absent)
+    if rc or gone != default:
+        errors.append(f"update key absent differs from the default render ({err.strip()[:200]})")
+    for strategy, want in (("RecreateOnImageChange", {"strategy": "RecreateOnImageChange"}), ("Auto", {"strategy": "Auto"})):
+        rc, out, err = helm(cur, "--set", f"{U}.strategy={strategy}")
+        if rc or keycloak_spec(out).get("update") != want or out == default:
+            errors.append(f"update.strategy={strategy}: got {keycloak_spec(out).get('update') if not rc else err.strip()[:200]}, want {want}")
+    rc, out, err = helm(cur, "--set", f"{U}.strategy=Explicit", "--set", f"{U}.revision=r1")
+    if rc or keycloak_spec(out).get("update") != {"strategy": "Explicit", "revision": "r1"}:
+        errors.append(f"update Explicit with a revision: {keycloak_spec(out).get('update') if not rc else err.strip()[:200]}")
+    refused(cur, "Explicit without a revision", "keycloak.update.revision is required", "--set", f"{U}.strategy=Explicit")
+    refused(cur, "a revision without a strategy", "silently do nothing", "--set", f"{U}.revision=r1")
+    refused(cur, "a revision with Auto", "silently do nothing", "--set", f"{U}.strategy=Auto", "--set", f"{U}.revision=r1")
+    refused(cur, "an unknown strategy", "Recreate", "--set", f"{U}.strategy=Rolling")
+    refused(cur, "an unknown update key", "additional", "--set", f"{U}.scheduling.x=1")
+
     # ---- schema
     schema = json.loads((CHART / "values.schema.json").read_text())["properties"]["keycloak"]["properties"]
-    for key in ("scheduling",):
+    for key in ("scheduling", "update"):
         node = schema[key]
         bad = sorted({k for k, _ in nodes(node) if k in ("if", "then", "else", "anyOf", "oneOf", "allOf", "not")})
         if bad:

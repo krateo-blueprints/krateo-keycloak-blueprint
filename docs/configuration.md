@@ -38,6 +38,7 @@ double as the CR field reference.
 | `keycloak.networkPolicy.{http,https,management}` | `{}` (nothing rendered) | who may connect to the Keycloak pods, passed as they are to `spec.networkPolicy` of the Keycloak CR (the operator's own NetworkPolicy). Each key is a list of standard Kubernetes NetworkPolicyPeer (`podSelector` and/or `namespaceSelector`, or an `ipBlock`), ports `http` 8080, `https` 8443, `management` 9000. See below. |
 | `keycloak.additionalOptions` | `[]` | extra Keycloak options rendered into `spec.additionalOptions` as `{name, value}` pairs — e.g. `{name: hostname-strict, value: "false"}` or `{name: metrics-enabled, value: "true"}`. For the Krateo image the chart always adds `{name: metrics-enabled, value: "true"}` (optimized or not) unless you set a `metrics-enabled` entry yourself, which is kept as is: the image is built with it, and the operator creates the ServiceMonitor from the CR's options, not the image. |
 | `keycloak.scheduling` | `{}` (nothing rendered) | `spec.scheduling`, passed through: `priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`. See [Scheduling](#scheduling-keycloakscheduling). |
+| `keycloak.update.strategy` / `.revision` | `""` / `""` (nothing rendered) | `spec.update`: `RecreateOnImageChange`, `Auto` or `Explicit`; `revision` is required with `Explicit` and refused with any other strategy. See [Update strategy](#update-strategy-keycloakupdate). |
 | `keycloak.truststores` | `[]` (nothing rendered) | private certificate authorities for the connections Keycloak makes itself (a mail server, LDAP, an outside sign-in provider), in addition to the public ones it trusts anyway; rendered into `spec.truststores`. Entries `{name, configMap: {name, optional}}` or `{name, secret: {name, optional}}`, exactly one of the two. See below. |
 
 ### A private certificate authority (`keycloak.truststores`)
@@ -282,4 +283,18 @@ keycloak:
 ```
 
 With fewer machines than instances, a required rule leaves a pod `Pending`, and so does a rolling update when there is no room for the replacement pod. The update Job of the `Auto` update strategy (see below) inherits this scheduling.
+
+### Update strategy (`keycloak.update`)
+
+`keycloak.update.strategy` is `spec.update.strategy` of the Keycloak custom resource; empty (the default) renders nothing and the operator uses its own default. What each does (Keycloak operator 26.8.3, `docs/guides/operator/rolling-updates.adoc` and `update/impl/*UpdateLogic.java`):
+
+| strategy | a change of the image name or tag | other changes of the CR |
+|---|---|---|
+| `RecreateOnImageChange` (the operator's default) | **stops all pods, then starts them: downtime, also with two instances** | rolling, one pod at a time |
+| `Auto` | the operator runs a Job that compares the current and the new image: rolling for the same Keycloak version or a newer patch version of the same `major.minor` line, otherwise a recreate; any failure of the Job is a recreate | the same decision |
+| `Explicit` | rolling while `keycloak.update.revision` is unchanged, a recreate when it changes (also the first time `Explicit` is set) | the same |
+
+So with the operator's default every change of `keycloak.image` stops all pods, a new theme tag included, even with `keycloak.instances: 2`. A renewal of the serving certificate is a different case: it changes neither the image, the arguments nor the environment, so it is always a rolling update whatever the strategy.
+
+`keycloak.update.revision` is required with `Explicit` (the operator's custom resource is refused without it) and is refused with any other strategy, because only `Explicit` reads it and a key that does nothing is a trap. `Auto` starts a Job with the new image next to the pods, so it needs the image pulled and room for one more pod while it runs; the operator's service account needs rights on Jobs and Pods in the namespace, which the operator chart gives it.
 

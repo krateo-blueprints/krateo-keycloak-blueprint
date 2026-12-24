@@ -129,6 +129,20 @@ keycloak:
   # The update Job of the Auto update strategy inherits this scheduling.
   scheduling: {}
 
+  # How the operator applies a change to the running Keycloak pods (spec.update of the Keycloak CR). Empty strategy (the default):
+  # nothing is rendered and the operator's own default applies, RecreateOnImageChange.
+  #   RecreateOnImageChange  a change of the image name or tag stops ALL pods, then starts them (downtime, also with two instances);
+  #                          any other change of the CR is a rolling update.
+  #   Auto                   the operator runs a Job that compares the current and the new image and rolls when it can: the same
+  #                          Keycloak version, or a newer patch version of the same major.minor line; otherwise it recreates. The
+  #                          Job needs the new image pulled and room for one more pod while it runs.
+  #   Explicit               rolling when `revision` is unchanged, recreate when it changes; any other change of the CR is rolling.
+  #                          `revision` is required with it, and refused with any other strategy (it would do nothing).
+  # A renewal of the serving certificate is never decided by this: it is always a rolling update (one pod at a time).
+  update:
+    strategy: ""
+    revision: ""
+
   # Extra Keycloak options rendered into spec.additionalOptions.
   additionalOptions: []
   #  - name: metrics-enabled
