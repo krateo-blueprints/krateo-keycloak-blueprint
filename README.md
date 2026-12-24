@@ -134,7 +134,7 @@ db:
         memory: 512Mi
 ```
 
-**A change restarts the pods.** Measured with one instance each and a real sign-in every second: changing the Keycloak resources alone (the pod is replaced) left sign-in unavailable for about 9 seconds; changing the database resources alone (CloudNativePG replaces the pod) made the password check fail for about 8 seconds while the sign-in page itself kept answering, and Keycloak reconnected without a restart; changing both in the same upgrade took about 9 seconds, not the sum. Sessions survived all three (a refresh token issued before the change still worked afterwards). With two Keycloak instances the Keycloak part is a rolling update. Set both keys together, in an upgrade that restarts the pods anyway.
+**A change restarts the pods.** Measured with one instance each and a real sign-in every second: changing the Keycloak resources alone (the pod is replaced) left sign-in unavailable for about 9 seconds; changing the database resources alone (CloudNativePG replaces the pod) made the password check fail for about 8 seconds while the sign-in page itself kept answering, and Keycloak reconnected without a restart; changing both in the same upgrade took about 9 seconds, not the sum. Sessions survived all three (a refresh token issued before the change still worked afterwards). With two Keycloak instances the Keycloak part is expected to be a rolling update, as for a renewed certificate (not measured). Set both keys together, in an upgrade that restarts the pods anyway.
 
 Not measured: whether `db.cloudnativepg.resources` reaches the backup plugin's sidecar (the Cluster's `spec.resources` is for the database container; the sidecar is configured in the `ObjectStore`, which this chart does not expose for resources).
 
