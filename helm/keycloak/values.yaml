@@ -16,7 +16,7 @@ keycloak:
   # (https://github.com/krateo-blueprints/krateo-keycloak-theme, docs/image.md). Pinned by digest.
   # An override must be built with the same build options, or set keycloak.startOptimized: false;
   # an empty value uses the operator's own Keycloak image (a full, unoptimized start).
-  image: ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.2@sha256:ad5cdb12b9bc5004c1060acdc9899bc1ee5e4520d7cd918822336e77c2d1cc00
+  image: ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.0@sha256:9b0923d345b70da14ea1f67e8e712335e201fc2840cb5e8f7b21c716242dd5c2
   # spec.startOptimized. Unset (the default; keep the key absent, a null fails the schema) decides it: true for the Krateo image at the root path,
   # false when http.relativePath is set (http-relative-path is a build-time option the image is not
   # built with, so the server re-augments at every start; startup is slower), unset otherwise (the
