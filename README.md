@@ -109,7 +109,7 @@ Measured on a 4-CPU test machine (kind, one node, one Keycloak instance and one 
 | 350m | 150m | 0.16 / 0.22 | 0.47 / 0.62 | 1.48 / 2.35 | 0 |
 | 250m | 250m | 0.18 / 0.30 | 0.57 / 0.73 | 1.79 / 2.30 | 0 |
 | 750m | 250m | 0.13 / 0.16 | 0.31 / 0.42 | 0.96 / 1.54 | 0 |
-| 500m | 250m | 0.14 / 0.22 | 0.37 / 0.49 | 1.23 / 1.98 | 0 |
+| 500m | 250m (second run, in the second set of pairs; the first run of the same setting is the row above) | 0.14 / 0.22 | 0.37 / 0.49 | 1.23 / 1.98 | 0 |
 
 Every sign-in in every row succeeded and no pod restarted after its first start. The CPU request took effect (the container's `cpu.weight` grew with it).
 
