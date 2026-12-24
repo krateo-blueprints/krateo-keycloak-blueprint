@@ -94,22 +94,22 @@ the config KOG) reach the server by its Service name. The full surface and invar
 
 `keycloak.resources` and `db.cloudnativepg.resources` set requests and limits (`cpu`, `memory`); both are empty by default and the render is unchanged. Without a CPU request a pod gets the smallest CPU share there is: on a node whose CPUs are all in use it is served last. Keycloak's password check costs a lot of CPU, so a sign-in then takes seconds. The Keycloak pod has the operator's memory default (request 1700Mi, limit 2Gi) and no CPU request; the database pod has neither.
 
-Measured on a 4-CPU test machine (kind, one node, one Keycloak instance and one database instance on it, a busy pod using all CPUs next to them, 60 real sign-ins per round with the realm's default password hashing, one run per row, differences below about 0.3 s are noise). Seconds for a sign-in: half of them took at most / 95% took at most:
+Measured on a 4-CPU test machine (kind, one node, one Keycloak instance and one database instance on it, a busy pod next to them that requests 1 CPU and runs twice as many loops as the node has CPUs, so every CPU is in use and the kernel shares by request, 60 real sign-ins per round with the realm's default password hashing, one run per row, differences below about 0.3 s are noise). Seconds for a sign-in: half of them took at most / 95% took at most:
 
-| Keycloak CPU request | database request | 1 at a time | 5 at once | 20 at once |
-|---|---|---|---|---|
-| (idle node, none) | none | 0.09 / 0.10 | 0.19 / 0.25 | 0.70 / 1.11 |
-| none | none | 0.97 / 2.18 | 3.18 / 4.25 | 11.80 / 15.20 |
-| 100m | none | 0.36 / 0.62 | 1.09 / 1.64 | 3.52 / 4.82 |
-| 250m | none | 0.23 / 0.37 | 0.53 / 0.75 | 1.43 / 5.11 |
-| 500m | none | 0.17 / 0.36 | 0.40 / 0.59 | 1.49 / 5.41 |
-| 500m | 100m | 0.11 / 0.15 | 0.31 / 0.47 | 1.04 / 1.57 |
-| 500m | 250m | 0.10 / 0.13 | 0.29 / 0.38 | 1.15 / 1.79 |
-| 400m | 100m | 0.16 / 0.21 | 0.41 / 0.53 | 1.44 / 2.10 |
-| 350m | 150m | 0.16 / 0.22 | 0.47 / 0.62 | 1.48 / 2.35 |
-| 250m | 250m | 0.18 / 0.30 | 0.57 / 0.73 | 1.79 / 2.30 |
-| 750m | 250m | 0.13 / 0.16 | 0.31 / 0.42 | 0.96 / 1.54 |
-| 500m | 250m | 0.14 / 0.22 | 0.37 / 0.49 | 1.23 / 1.98 |
+| Keycloak CPU request | database request | 1 at a time | 5 at once | 20 at once | failed sign-ins (of 60, each) |
+|---|---|---|---|---|---|
+| (idle node, none) | none | 0.09 / 0.10 | 0.19 / 0.25 | 0.70 / 1.11 | 0 |
+| none | none | 0.97 / 2.18 | 3.18 / 4.25 | 11.80 / 15.20 | 0 |
+| 100m | none | 0.36 / 0.62 | 1.09 / 1.64 | 3.52 / 4.82 | 0 |
+| 250m | none | 0.23 / 0.37 | 0.53 / 0.75 | 1.43 / 5.11 | 0 |
+| 500m | none | 0.17 / 0.36 | 0.40 / 0.59 | 1.49 / 5.41 | 0 |
+| 500m | 100m | 0.11 / 0.15 | 0.31 / 0.47 | 1.04 / 1.57 | 0 |
+| 500m | 250m | 0.10 / 0.13 | 0.29 / 0.38 | 1.15 / 1.79 | 0 |
+| 400m | 100m | 0.16 / 0.21 | 0.41 / 0.53 | 1.44 / 2.10 | 0 |
+| 350m | 150m | 0.16 / 0.22 | 0.47 / 0.62 | 1.48 / 2.35 | 0 |
+| 250m | 250m | 0.18 / 0.30 | 0.57 / 0.73 | 1.79 / 2.30 | 0 |
+| 750m | 250m | 0.13 / 0.16 | 0.31 / 0.42 | 0.96 / 1.54 | 0 |
+| 500m | 250m | 0.14 / 0.22 | 0.37 / 0.49 | 1.23 / 1.98 | 0 |
 
 Every sign-in in every row succeeded and no pod restarted after its first start. The CPU request took effect (the container's `cpu.weight` grew with it).
 

@@ -133,7 +133,7 @@ keycloak:
   # memory default (request 1700Mi, limit 2Gi) applies and the pod has NO CPU request. On a node whose CPUs are all in use a pod gets CPU in
   # proportion to its CPU request, and Keycloak's password check costs a lot of CPU: set a CPU request (requests.cpu). The operator adds its
   # memory defaults for whichever of requests.memory and limits.memory you leave out. A CPU LIMIT is not recommended: it throttles the pod
-  # even on a node with free CPU. Changing it replaces the pod (a rolling update with two instances). Example:
+  # even on a node with free CPU. Changing it replaces the pod (with one instance Keycloak is unavailable meanwhile). Example:
   #   resources:
   #     requests:
   #       cpu: 250m
@@ -205,7 +205,7 @@ db:
     owner: keycloak         # role that owns `database`; also the -app Secret username
     imageName: ""           # pin e.g. ghcr.io/cloudnative-pg/postgresql:17; "" = CNPG default
     # Resource requests and limits of the database pod (CNPG spec.resources); empty = nothing rendered, so the pod has neither a request nor
-    # a limit. Changing it replaces the instance: with one instance the database is away for the time the pod needs to restart. Set the
+    # a limit. Changing it replaces the instance: with one instance the database is away for the time the pod needs to restart (the password check failed for about 8 seconds on kind). Set the
     # memory request too: a pod without requests is among the first to be evicted when the node runs out of memory. Example:
     #   resources:
     #     requests:
