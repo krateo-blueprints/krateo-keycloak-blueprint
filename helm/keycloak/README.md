@@ -9,7 +9,7 @@ network policy and (as options) the certificate and the disruption budget that g
 - **The `keycloak-operator` chart, in the namespace you install this one in.** It must be running before the Keycloak object is made;
   see its README for the namespace it watches.
 - **The CloudNativePG operator**, installed once per cluster. Without it the chart cannot make its database. To use a database you run
-  yourself, set `db.provider: external` and point `db.external` at it (host, port, and a Secret with the user and password).
+  yourself, set `db.provider: external` and point `db.host`, `db.port` and `db.secret` at it (a Secret with the user and password).
 - **A hostname.** `keycloak.hostname` is the full address people use, with `https://` (the default is a placeholder).
 
 ## The smallest install
