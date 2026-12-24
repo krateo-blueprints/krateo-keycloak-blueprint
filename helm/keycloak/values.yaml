@@ -151,7 +151,13 @@ keycloak:
   podDisruptionBudget:
     enabled: false
 
-  # Extra Keycloak options rendered into spec.additionalOptions.
+  # Extra Keycloak options rendered into spec.additionalOptions. Each entry is a name plus exactly one of value or secret
+  # (a Secret in this namespace, so that a sensitive option is never in the values in clear text):
+  #  - name: log-level
+  #    secret:
+  #      name: my-keycloak-options
+  #      key: log-level
+  # An empty string as value stays valid. A change of the Secret restarts the pods (rolling); see docs/configuration.md.
   additionalOptions: []
   #  - name: metrics-enabled
   #    value: "true"

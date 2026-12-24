@@ -155,6 +155,13 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-availability.py
 
+      # keycloak.additionalOptions[].secret: exactly one of value or secret, empty string still valid, default render unchanged.
+      - name: Gate additionalOptions secret entries (hack/check-additional-options.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-additional-options.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail

@@ -65,7 +65,15 @@ spec:
   {{- end }}
   {{- $rp := .Values.keycloak.http.relativePath | default "" }}
   {{- $opts := .Values.keycloak.additionalOptions | default list }}
+  {{- $optN := 0 }}
   {{- range $opts }}
+  {{- $optN = add1 $optN }}
+  {{- if and (hasKey . "value") (hasKey . "secret") }}
+  {{- fail (printf "keycloak.additionalOptions, entry number %d: set value or secret, not both" $optN) }}
+  {{- end }}
+  {{- if not (or (hasKey . "value") (hasKey . "secret")) }}
+  {{- fail (printf "keycloak.additionalOptions, entry number %d: set one of value or secret" $optN) }}
+  {{- end }}
   {{- if eq (toString .name) "http-relative-path" }}
   {{- fail "keycloak.additionalOptions: set the path prefix with keycloak.http.relativePath, not an http-relative-path option (the chart checks it against keycloak.hostname, which builds the token issuer)" }}
   {{- end }}

@@ -36,7 +36,7 @@ double as the CR field reference.
 | `keycloak.ingress.className` | `""` | ingress class; empty uses the cluster default. |
 | `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`spec.proxy.headers`): `""` (none), `forwarded` or `xforwarded`. Whatever the mode, Keycloak believes those headers from any client that can open a connection to it; narrow who can with `keycloak.networkPolicy`. |
 | `keycloak.networkPolicy.{http,https,management}` | `{}` (nothing rendered) | who may connect to the Keycloak pods, passed as they are to `spec.networkPolicy` of the Keycloak CR (the operator's own NetworkPolicy). Each key is a list of standard Kubernetes NetworkPolicyPeer (`podSelector` and/or `namespaceSelector`, or an `ipBlock`), ports `http` 8080, `https` 8443, `management` 9000. See below. |
-| `keycloak.additionalOptions` | `[]` | extra Keycloak options rendered into `spec.additionalOptions` as `{name, value}` pairs — e.g. `{name: hostname-strict, value: "false"}` or `{name: metrics-enabled, value: "true"}`. For the Krateo image the chart always adds `{name: metrics-enabled, value: "true"}` (optimized or not) unless you set a `metrics-enabled` entry yourself, which is kept as is: the image is built with it, and the operator creates the ServiceMonitor from the CR's options, not the image. |
+| `keycloak.additionalOptions` | `[]` | extra Keycloak options rendered into `spec.additionalOptions` as `{name, value}` pairs, or `{name, secret: {name, key}}` to take the value from a Secret in the release namespace (exactly one of `value` or `secret` per entry; an empty string as `value` is valid; the render names the entry number when both or neither is set; see [Options from a Secret](#options-from-a-secret)) — e.g. `{name: hostname-strict, value: "false"}` or `{name: metrics-enabled, value: "true"}`. For the Krateo image the chart always adds `{name: metrics-enabled, value: "true"}` (optimized or not) unless you set a `metrics-enabled` entry yourself, which is kept as is: the image is built with it, and the operator creates the ServiceMonitor from the CR's options, not the image. |
 | `keycloak.scheduling` | `{}` (nothing rendered) | `spec.scheduling`, passed through: `priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`. See [Scheduling](#scheduling-keycloakscheduling). |
 | `keycloak.update.strategy` / `.revision` | `""` / `""` (nothing rendered) | `spec.update`: `RecreateOnImageChange`, `Auto` or `Explicit`; `revision` is required with `Explicit` and refused with any other strategy. See [Update strategy](#update-strategy-keycloakupdate). |
 | `keycloak.podDisruptionBudget.enabled` | `false` | render a `PodDisruptionBudget` for the Keycloak pods: `maxUnavailable: 1`, `unhealthyPodEvictionPolicy: AlwaysAllow`. The operator creates none. Needs Kubernetes 1.27 or later. |
@@ -303,3 +303,21 @@ So with the operator's default every change of `keycloak.image` stops all pods, 
 
 **Recommendation:** for a release that changes the image tag within one `major.minor` line (themes, patch versions) set `keycloak.update.strategy: Auto` together with `keycloak.instances: 2` or more: the change is rolling when the operator can show the two images compatible and a recreate when it cannot, so it is never less safe than the default. Not measured: a change of the `major.minor` version (a recreate is expected), a Keycloak in another namespace than the operator (the operator chart grants its rights in its own release namespace only, so that layout is not supported by this chart), and the operator releases after 26.8.3.
 
+### Options from a Secret
+
+A sensitive option (a password, a client secret) does not have to be in the values in clear text: give the entry `secret: {name, key}` instead of `value`. The operator passes it to the pod as an environment variable that reads that Secret key (`valueFrom.secretKeyRef`). Exactly one of `value` or `secret` per entry; the chart refuses both and neither, naming the entry number. An empty string as `value` stays valid.
+
+```yaml
+keycloak:
+  additionalOptions:
+    - name: log-level
+      secret:
+        name: my-keycloak-options
+        key: log-level
+```
+
+What was READ in the Keycloak operator 26.8.3 (the custom resource definition shipped in the operator chart, `ValueOrSecret.java`, `KeycloakDeploymentDependentResource.java`, `WatchedResources.java`):
+
+- The custom resource accepts `secret` with `name` and `key` (and `optional`, which this chart does not expose) on every item of `spec.additionalOptions`.
+- The Secret is watched: the operator puts a hash of it on the pod template, so a changed Secret restarts the pods as a rolling update, in the same way as a renewed serving certificate. A Secret that does not exist (and is not optional) is recorded as missing on the StatefulSet, and the pod cannot start.
+- The option reaches Keycloak as an environment variable at start. A build-time option does not take effect that way with an optimized image, because that image has it baked in at build; this was not read in Keycloak's source and not measured, so treat it as expected. Use a Secret for runtime options (passwords, URLs, log levels); `hack/e2e/availability.sh` measures a runtime option (`log-level`) and a changed Secret.
