@@ -168,6 +168,13 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-additional-options.py
 
+      # keycloak.resources / db.cloudnativepg.resources: off renders nothing and equals origin/main; on reaches the CR and the Cluster.
+      - name: Gate the resources keys (hack/check-resources.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-resources.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail

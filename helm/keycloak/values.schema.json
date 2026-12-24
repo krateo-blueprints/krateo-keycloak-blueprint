@@ -378,6 +378,10 @@
             "enabled": { "type": "boolean" }
           }
         },
+        "resources": { "type": "object", "additionalProperties": false, "properties": {
+          "requests": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?m?$" }, "memory": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" } } },
+          "limits": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?m?$" }, "memory": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" } } }
+        } },
         "scheduling": {
           "type": "object",
           "additionalProperties": false,
@@ -411,6 +415,10 @@
                 "storageClass": { "type": "string" }
               }
             },
+            "resources": { "type": "object", "additionalProperties": false, "properties": {
+          "requests": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?m?$" }, "memory": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" } } },
+          "limits": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?m?$" }, "memory": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" } } }
+        } },
             "walStorage": {
               "type": "object",
               "description": "A separate volume for the WAL (CNPG spec.walStorage); off by default (size empty renders nothing). Can be added to a running cluster but never removed again (CNPG).",
