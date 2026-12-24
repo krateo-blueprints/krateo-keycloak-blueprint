@@ -8,10 +8,24 @@
 #   a  scheduling  default placement (MEASURED), an empty topologySpreadConstraints list (MEASURED what the pods carry), a required
 #                  spread over nodes (the pods are on different nodes), more instances than nodes (the surplus pod stays Pending)
 #   b  update    default strategy, a change of the image tag
-#   c  update    Auto, the same image change back; the update Job, its exit codes, and the operator's right to create it
+#   c  update    Auto: strategy and image set in one step (c), then only the image changes there (c2) and back (c2b); the update Job, its
+#                exit codes, and the operator's right to create it
+#   c3 update    Auto with the required spread and as many instances as machines: does the update Job find room, what are its pod phases
 #   e  update    Explicit: first use, same revision, new revision
+#   h  options   keycloak.additionalOptions[].secret: log-level from a Secret takes effect (control: not without), and a changed Secret
+#                restarts the pods
 #   f  renewal   the serving certificate renewed, with each of the three strategies (a rolling restart, whatever the strategy)
-#   g  budget    two evictions back to back without and with keycloak.podDisruptionBudget, and a node drain with it
+#   g  budget    two evictions back to back without and with keycloak.podDisruptionBudget, and a node drain with it (two instances)
+#   g4 budget    ONE instance with the budget: disruptionsAllowed, one eviction accepted, a drain finishes with the pod Ready and with it
+#                NOT Ready (the database is hibernated); control: a budget of minAvailable 1 hangs the drain (stopped after 60 s)
+#
+# PLACEMENT: from row a on, every row runs with the REQUIRED spread over nodes (hostname DoNotSchedule, zone ScheduleAnyway) that row a
+# installs, NOT with the operator's default placement. Read the numbers of rows b to g4 as numbers with that placement.
+# ROWS="f g" runs only those rows (default: a b c c3 e h f g g4). The rows form a chain (b to e change the image and strategy one after
+# the other from the chart's default), so run a subset from the start of a chain or alone (f, g, g4 set their own values).
+# Before every row a hard PRECONDITION: the expected number of pods Ready with distinct uids, the custom resource Ready and 15 s of clean
+# answers from the prober; if not met the row is NOT measured and the run fails. Every row with an expected outcome (rolling or a
+# recreate) asserts it; an eviction counts as accepted only on Status Success and as refused only on 429 with "disruption budget".
 #
 # Every row prints "ROW <label>: samples, failed token requests, seconds the sign-in page was down, longest stretch" and the result of the
 # sign-in in progress. A control that fails (a prober that sees nothing, a baseline that is not clean, a probe that cannot see a real outage)
@@ -179,29 +193,64 @@ cond() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.status.conditions[
 node_of() { kc -n "$NS" get pod "$1" -o jsonpath='{.spec.nodeName}'; }
 pod_nodes() { pods_json | jq -r '[.items[]|select(.metadata.deletionTimestamp==null)|.metadata.name+"@"+.spec.nodeName]|sort|join(" ")'; }
 
-# one change: <label> <instances expected> <helm upgrade extra args...>; asserts a clean baseline first, carries a sign-in in progress across
+want() { case " ${ROWS:-a b c c3 e h f g g4} " in *" $1 "*) return 0;; esac; return 1; }
+probe_clean() { # the last 15 s: at least 12 samples, every token request and every sign-in page answered
+  local rep; rep=$(probe_report $(( $(date -u +%s) - 15 )) "$(date -u +%s)" "precondition")
+  echo "$rep" | grep -q 'token_failed=0 page_down_s=0 ' && [ "$(echo "$rep" | sed 's/.*samples=\([0-9]*\).*/\1/')" -ge 12 ]
+}
+# A hard precondition before every row: <n> pods Ready (distinct uids), the custom resource Ready and, with a prober (default), 15 s of
+# clean answers. If it is not met the row is NOT measured and the run fails.
+precond() { # <label> <n> [noprobe]
+  local label=$1 n=$2 i ok=0 what=", 15 s of clean answers"
+  [ "${3:-}" = noprobe ] && what=""
+  for i in $(seq 1 90); do
+    if ready_n "$n" && [ "$(uids | grep -c .)" = "$n" ] && cr_ready && { [ "${3:-}" = noprobe ] || probe_clean; }; then ok=1; break; fi
+    sleep 5
+  done
+  [ "$ok" = 1 ] && { pass "[$label] precondition: $n pod(s) Ready, the custom resource Ready$what"; return 0; }
+  fail "[$label] precondition NOT met, the row is not measured: $(pod_nodes)"; diag; return 1
+}
+pstart() { # <label>: open a sign-in that stays in progress across the change
+  pe python3 /s/probe.py start > "$WK/start.out" 2>&1 && { pass "[$1] a sign-in is open (started before the change)"; return 0; }
+  fail "[$1] could not open a sign-in: $(head -c 200 "$WK/start.out")"; return 1
+}
+verdict() { # <label> <roll|recreate|any> <report line> <finish line>
+  case "$2" in
+    roll) echo "$3" | grep -q 'token_failed=0 page_down_s=0 ' && echo "$4" | grep -q 'RESULT SIGNED-IN' \
+            && pass "[$1] rolling as expected: no failed request, the sign-in in progress completed" || fail "[$1] expected a rolling change, got: $3 / $4";;
+    recreate) echo "$3" | grep -q 'page_down_s=0 ' && fail "[$1] expected a recreate (an outage), the prober saw none: $3" \
+            || pass "[$1] recreate as expected: the sign-in page was down ($(echo "$3" | sed 's/.*page_down_s=\([0-9]*\).*/\1/') s)";;
+  esac
+}
+image_is() { pods_json | jq -e --arg i "$1" '[.items[]|select(.metadata.deletionTimestamp==null)|.spec.containers[0].image]|length>0 and all(.==$i)' >/dev/null; }
+
+# one change: <label> <instances expected> <roll|recreate|any> <helm upgrade extra args...>; hard precondition first, carries a sign-in in
+# progress across, asserts the expected outcome, records the phases of the update Job pod
 change() {
-  local label=$1 n=$2; shift 2
-  local t0 t1 rep i jobs=""
-  uids > "$WK/old.uids"
-  rep=$(probe_report $(( $(date -u +%s) - 15 )) "$(date -u +%s)" "$label baseline")
-  echo "$rep"; echo "$rep" | grep -q 'token_failed=0 page_down_s=0 ' && pass "[$label] the baseline is clean (15 s, every answer 200)" || fail "[$label] the baseline is not clean: $rep"
-  pe python3 /s/probe.py start || fail "[$label] could not start a sign-in"
+  local label=$1 n=$2 expect=$3; shift 3
+  local t0 t1 rep fin i jobs=""
+  precond "$label" "$n" || return 1
+  uids > "$WK/old.uids"; : > "$WK/jobph-$label.txt"
+  pstart "$label" || true
   t0=$(date -u +%s)
   upgrade "$@" || { fail "[$label] helm upgrade"; return 1; }
   for i in $(seq 1 ${CHANGE_WAIT:-240}); do
     all_replaced "$n" "$WK/old.uids" && break
     jobs=$(kc -n "$NS" get pods -l app=keycloak-update-job -o json 2>/dev/null | jq -c --arg since "$(date -u -d "@$t0" +%Y-%m-%dT%H:%M:%SZ)" '[.items[]|select(.metadata.creationTimestamp>=$since)|{pod:.metadata.name,init:[.status.initContainerStatuses[]?|{n:.name,exit:.state.terminated.exitCode}],c:[.status.containerStatuses[]?|{n:.name,exit:.state.terminated.exitCode}]}]' 2>/dev/null)
     [ -n "$jobs" ] && [ "$jobs" != "[]" ] && echo "$jobs" > "$WK/job-$label.json"
+    kc -n "$NS" get pods -l app=keycloak-update-job -o json 2>/dev/null | jq -r --arg t "$(( $(date -u +%s) - t0 ))" '.items[]|"+\($t)s \(.metadata.name) \(.status.phase) \([.status.conditions[]?|select(.type=="PodScheduled" and .status=="False")|.reason]|join(","))"' >> "$WK/jobph-$label.txt" 2>/dev/null
     sleep 5
   done
-  all_replaced "$n" "$WK/old.uids" && pass "[$label] all $n pods replaced and Ready" || { fail "[$label] the pods were not replaced and Ready in 20 minutes"; diag; }
-  sleep 20; t1=$(date -u +%s)
-  probe_report "$t0" "$t1" "$label"
-  pe python3 /s/probe.py finish | sed "s/^/[$label] /"
+  t1=$(date -u +%s)
+  all_replaced "$n" "$WK/old.uids" && pass "[$label] all $n pods replaced and Ready" || { fail "[$label] the pods were not replaced and Ready in $(( ${CHANGE_WAIT:-240} * 5 / 60 )) minutes"; diag; }
+  sleep 20
+  rep=$(probe_report "$t0" "$(date -u +%s)" "$label"); echo "$rep"
+  fin=$(pe python3 /s/probe.py finish); echo "[$label] $fin"
+  verdict "$label" "$expect" "$rep" "$fin"
   echo "[$label] $(cond)"
-  [ -s "$WK/job-$label.json" ] && echo "[$label] update Job pod: $(cat "$WK/job-$label.json")"
-  echo "[$label] seconds from the upgrade to all pods replaced and Ready: $((t1 - 20 - t0))"
+  [ -s "$WK/job-$label.json" ] && echo "[$label] update Job pod exit codes: $(cat "$WK/job-$label.json")"
+  [ -s "$WK/jobph-$label.txt" ] && echo "[$label] update Job pod phases (first sight of each): $(sort -u -k2,3 "$WK/jobph-$label.txt" | tr '\n' ';')"
+  echo "[$label] seconds from the upgrade to all pods replaced and Ready: $((t1 - t0))"
 }
 
 # ---- the first install and the prober -----------------------------------------------------------------------------------
@@ -253,7 +302,7 @@ waitfor 24 probe_ok \
   && pass "the prober sees the token request and the sign-in page answered 200 every second" || die "the prober does not see Keycloak answer"
 
 step "0. control: no change, a sign-in carried across a minute"
-pe python3 /s/probe.py start
+pstart control || true
 T0=$(date -u +%s); sleep 60; T1=$(date -u +%s)
 probe_report "$T0" "$T1" "control, no change" | tee "$WK/ctl.txt"
 grep -q 'token_failed=0 page_down_s=0 ' "$WK/ctl.txt" && pass "control: a quiet minute, every answer 200" || fail "control: the prober saw failures in a quiet minute"
@@ -261,24 +310,12 @@ pe python3 /s/probe.py finish | tee "$WK/fin.txt"
 grep -q 'RESULT SIGNED-IN' "$WK/fin.txt" && pass "control: a sign-in started a minute earlier completes" || fail "control: a sign-in started a minute earlier did not complete"
 
 # ---- a. scheduling ----------------------------------------------------------------------------------------------------------------
-step "a. scheduling"
-echo "MEASURED a1 default placement: $(pod_nodes)"
-echo "MEASURED a1 topologySpreadConstraints on the pod template by default: $(kc -n "$NS" get sts keycloak -o json | jq -c '[.spec.template.spec.topologySpreadConstraints[]?|{k:.topologyKey,w:.whenUnsatisfiable,skew:.maxSkew}]')"
-uids > "$WK/old.uids"
-cat > "$WK/extra.yaml" <<'YAML'
-keycloak:
-  scheduling:
-    topologySpreadConstraints: []
-YAML
-upgrade && pass "upgrade with an empty topologySpreadConstraints list" || fail "upgrade with an empty list"
-sleep 40
-echo "MEASURED a2 empty list: spec.scheduling on the CR = $(kc -n "$NS" get keycloak keycloak -o json | jq -c '.spec.scheduling')"
-echo "MEASURED a2 empty list: topologySpreadConstraints on the pod template = $(kc -n "$NS" get sts keycloak -o json | jq -c '[.spec.template.spec.topologySpreadConstraints[]?|{k:.topologyKey,w:.whenUnsatisfiable}]')"
 LABELS='app: keycloak
             app.kubernetes.io/managed-by: keycloak-operator
             app.kubernetes.io/instance: keycloak
             app.kubernetes.io/component: server'
-cat > "$WK/extra.yaml" <<YAML
+hard_values() { # a required spread over nodes (and a soft one over zones); every later upgrade carries it, so rows b to g run with it
+  cat > "$WK/extra.yaml" <<YAML
 keycloak:
   scheduling:
     topologySpreadConstraints:
@@ -295,81 +332,154 @@ keycloak:
           matchLabels:
             $LABELS
 YAML
-uids > "$WK/old.uids"
-upgrade && pass "upgrade with the required spread over nodes" || fail "upgrade with the required spread"
-# a changed pod template rolls the pods; the constraint only applies to the NEW pods, so look only after both are replaced
-for i in $(seq 1 120); do all_replaced 2 "$WK/old.uids" && break; sleep 5; done
-all_replaced 2 "$WK/old.uids" && pass "a3: both pods replaced and Ready after the scheduling change" || fail "a3: the pods were not replaced after the scheduling change"
-echo "a3 placement with the required spread: $(pod_nodes)"
-[ "$(pods_json | jq '[.items[]|select(.metadata.deletionTimestamp==null)|.spec.nodeName]|unique|length')" = 2 ] \
-  && pass "a3: the two pods are on different nodes" || fail "a3: the two pods share a node with the required spread"
-kc -n "$NS" get sts keycloak -o json | jq -e '[.spec.template.spec.topologySpreadConstraints[]?|select(.whenUnsatisfiable=="DoNotSchedule")]|length==1' >/dev/null \
-  && pass "a3: the pod template carries the required constraint (and only our two: $(kc -n "$NS" get sts keycloak -o json | jq '.spec.template.spec.topologySpreadConstraints|length') constraints)" || fail "a3: the pod template does not carry the required constraint"
-upgrade --set keycloak.instances=4 && pass "a4: upgrade to 4 instances on 3 worker nodes" || fail "a4: upgrade to 4 instances"
-sleep 120
-echo "a4 pods: $(kc -n "$NS" get pods -l "$SEL" --no-headers | awk '{print $1":"$3}' | tr '\n' ' ')"
-[ "$(kc -n "$NS" get pods -l "$SEL" -o json | jq '[.items[]|select(.status.phase=="Pending")]|length')" -ge 1 ] \
-  && pass "a4: with more instances than nodes a pod stays Pending under the required rule" || fail "a4: no pod is Pending with 4 instances on 3 nodes"
-upgrade --set keycloak.instances=2 && pass "a4: back to 2 instances" || fail "a4: back to 2 instances"
-waitfor 120 ready_n 2 && cr_ready && pass "two pods Ready again" || fail "two pods not Ready after scaling back"
+}
+wait_replaced() { # <n> : after a change of the pod template, wait until every pod is new and Ready
+  local i; for i in $(seq 1 120); do all_replaced "$1" "$WK/old.uids" && return 0; sleep 5; done; return 1
+}
+step "a. scheduling"
+if want a; then
+  precond "a" 2 || true
+  echo "MEASURED a1 default placement: $(pod_nodes)"
+  echo "MEASURED a1 topologySpreadConstraints on the pod template by default: $(kc -n "$NS" get sts keycloak -o json | jq -c '[.spec.template.spec.topologySpreadConstraints[]?|{k:.topologyKey,w:.whenUnsatisfiable,skew:.maxSkew}]')"
+  uids > "$WK/old.uids"
+  cat > "$WK/extra.yaml" <<'YAML'
+keycloak:
+  scheduling:
+    topologySpreadConstraints: []
+YAML
+  upgrade && pass "upgrade with an empty topologySpreadConstraints list" || fail "upgrade with an empty list"
+  sleep 40
+  echo "MEASURED a2 empty list: spec.scheduling on the CR = $(kc -n "$NS" get keycloak keycloak -o json | jq -c '.spec.scheduling')"
+  echo "MEASURED a2 empty list: topologySpreadConstraints on the pod template = $(kc -n "$NS" get sts keycloak -o json | jq -c '[.spec.template.spec.topologySpreadConstraints[]?|{k:.topologyKey,w:.whenUnsatisfiable}]')"
+  hard_values
+  uids > "$WK/old.uids"
+  upgrade && pass "upgrade with the required spread over nodes" || fail "upgrade with the required spread"
+  # a changed pod template rolls the pods; the constraint only applies to the NEW pods, so look only after both are replaced
+  wait_replaced 2 && pass "a3: both pods replaced and Ready after the scheduling change" || fail "a3: the pods were not replaced after the scheduling change"
+  echo "a3 placement with the required spread: $(pod_nodes)"
+  [ "$(pods_json | jq '[.items[]|select(.metadata.deletionTimestamp==null)|.spec.nodeName]|unique|length')" = 2 ] \
+    && pass "a3: the two pods are on different nodes" || fail "a3: the two pods share a node with the required spread"
+  kc -n "$NS" get sts keycloak -o json | jq -e '[.spec.template.spec.topologySpreadConstraints[]?|select(.whenUnsatisfiable=="DoNotSchedule")]|length==1' >/dev/null \
+    && pass "a3: the pod template carries the required constraint (and only our two: $(kc -n "$NS" get sts keycloak -o json | jq '.spec.template.spec.topologySpreadConstraints|length') constraints)" || fail "a3: the pod template does not carry the required constraint"
+  upgrade --set keycloak.instances=4 && pass "a4: upgrade to 4 instances on 3 worker nodes" || fail "a4: upgrade to 4 instances"
+  sleep 120
+  echo "a4 pods: $(kc -n "$NS" get pods -l "$SEL" --no-headers | awk '{print $1":"$3}' | tr '\n' ' ')"
+  [ "$(kc -n "$NS" get pods -l "$SEL" -o json | jq '[.items[]|select(.status.phase=="Pending")]|length')" -ge 1 ] \
+    && pass "a4: with more instances than nodes a pod stays Pending under the required rule" || fail "a4: no pod is Pending with 4 instances on 3 nodes"
+  upgrade && pass "a4: back to 2 instances" || fail "a4: back to 2 instances"
+  precond "a4 back" 2 || true
+else
+  hard_values; uids > "$WK/old.uids"; upgrade && wait_replaced 2 && pass "hard placement applied (row a not run)" || fail "hard placement not applied"
+fi
 echo "pods: $(pod_nodes)"
 
 # ---- b. default strategy -----------------------------------------------------------------------------------------------------------
-step "b. update: default strategy, image $IMAGE_NEW -> $IMAGE_OLD"
-KC_ARGS=(--set keycloak.image="$IMAGE_OLD")
-change "b default, image change" 2
-echo "MEASURED b: the StatefulSet's update annotation: $(kc -n "$NS" get sts keycloak -o json | jq -c '.metadata.annotations|with_entries(select(.key|test("recreate|update|revision";"i")))')"
+if want b; then
+  step "b. update: default strategy, image $IMAGE_NEW -> $IMAGE_OLD (hard placement from row a)"
+  KC_ARGS=(--set keycloak.image="$IMAGE_OLD")
+  change "b default, image change" 2 recreate
+  echo "MEASURED b: the StatefulSet's update annotations: $(kc -n "$NS" get sts keycloak -o json | jq -c '.metadata.annotations|with_entries(select(.key|test("recreate|revision";"i")))')"
+else KC_ARGS=(--set keycloak.image="$IMAGE_OLD"); fi
 
 # ---- c. Auto ---------------------------------------------------------------------------------------------------------------------------
-step "c. update: Auto, image back to the default"
-echo "operator may create Jobs: $(kc -n "$NS" auth can-i create jobs --as=system:serviceaccount:$NS:keycloak-operator -n "$NS" 2>&1), may list pods: $(kc -n "$NS" auth can-i list pods --as=system:serviceaccount:$NS:keycloak-operator -n "$NS" 2>&1)"
-[ "$(kc auth can-i create jobs.batch --as=system:serviceaccount:$NS:keycloak-operator -n "$NS" 2>&1)" = yes ] && pass "c: the operator's service account may create Jobs in the namespace (same namespace as Keycloak)" || fail "c: the operator's service account may not create Jobs"
-KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_NEW")
-change "c Auto, image change" 2
-kc -n "$NS" logs deploy/keycloak-operator 2>&1 | grep -ci 'forbidden' | sed 's/^/c: lines with "forbidden" in the operator log: /'
-echo "MEASURED c: update Jobs seen: $(kc -n "$NS" get jobs -l app=keycloak-update-job --no-headers 2>&1 | head -3)"
+if want c; then
+  step "c. update: Auto"
+  echo "operator may create Jobs: $(kc auth can-i create jobs.batch --as=system:serviceaccount:$NS:keycloak-operator -n "$NS" 2>&1), may list pods: $(kc auth can-i list pods --as=system:serviceaccount:$NS:keycloak-operator -n "$NS" 2>&1)"
+  [ "$(kc auth can-i create jobs.batch --as=system:serviceaccount:$NS:keycloak-operator -n "$NS" 2>&1)" = yes ] && pass "c: the operator's service account may create Jobs in the namespace (same namespace as Keycloak)" || fail "c: the operator's service account may not create Jobs"
+  KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_NEW")
+  change "c Auto set in the same step as the image change" 2 roll
+  KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_OLD")
+  change "c2 Auto already set, only the image changes" 2 roll
+  KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_NEW")
+  change "c2b Auto already set, only the image changes back" 2 roll
+  echo "c: lines with \"forbidden\" in the operator log: $(kc -n "$NS" logs deploy/keycloak-operator 2>&1 | grep -ci forbidden)"
+  echo "MEASURED c: update Jobs seen: $(kc -n "$NS" get jobs -l app=keycloak-update-job --no-headers 2>&1 | head -3)"
+else KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_NEW"); fi
+
+# ---- c3. Auto with the required placement on as many machines as instances ----------------------------------------------------------
+if want c3; then
+  step "c3. update: Auto, required spread, 3 instances on 3 machines"
+  KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_NEW" --set keycloak.instances=3)
+  uids > "$WK/old.uids"; upgrade && pass "c3: 3 instances" || fail "c3: upgrade to 3 instances"
+  waitfor 60 ready_n 3; echo "c3 placement: $(pod_nodes)"
+  CHANGE_WAIT=120 change "c3 Auto, 3 instances on 3 machines (required spread), image change" 3 any --set keycloak.image="$IMAGE_OLD"
+  KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_NEW")
+  upgrade && pass "c3: back to 2 instances and the default image" || fail "c3: restore"
+  waitfor 120 image_is "$IMAGE_NEW"; precond "c3 restore" 2 || true
+fi
 
 # ---- e. Explicit --------------------------------------------------------------------------------------------------------------------------
-step "e. update: Explicit"
-KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=r1 --set keycloak.image="$IMAGE_OLD")
-change "e1 Explicit r1, first use, image change" 2
-KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=r1 --set keycloak.image="$IMAGE_NEW")
-change "e2 Explicit r1, same revision, image change" 2
-KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=r2 --set keycloak.image="$IMAGE_OLD")
-change "e3 Explicit r2, new revision, image change" 2
+if want e; then
+  step "e. update: Explicit"
+  KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=r1 --set keycloak.image="$IMAGE_OLD")
+  change "e1 Explicit r1, first use, image change" 2 recreate
+  KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=r1 --set keycloak.image="$IMAGE_NEW")
+  change "e2 Explicit r1, same revision, image change" 2 roll
+  KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=r2 --set keycloak.image="$IMAGE_OLD")
+  change "e3 Explicit r2, new revision, image change" 2 recreate
+fi
+
+# ---- h. an option from a Secret --------------------------------------------------------------------------------------------------------------
+if want h; then
+  step "h. keycloak.additionalOptions[].secret: log-level from a Secret"
+  KC_ARGS=(--set keycloak.image="$IMAGE_NEW")
+  uids > "$WK/old.uids"; upgrade && pass "h: default strategy and image again" || fail "h: upgrade"
+  waitfor 120 image_is "$IMAGE_NEW"; precond "h start" 2 noprobe || true
+  dbg() { local n=0 p; for p in $(pods_json | jq -r '.items[]|select(.metadata.deletionTimestamp==null)|.metadata.name'); do n=$((n + $(kc -n "$NS" logs "$p" 2>/dev/null | grep -c ' DEBUG '))); done; echo "$n"; }
+  kc -n "$NS" create secret generic kc-opts --from-literal=log-level=DEBUG >/dev/null && pass "h: Secret kc-opts created (log-level, not sensitive)" || fail "h: Secret not created"
+  c0=$(dbg); echo "h control: DEBUG lines in the pod logs without the option: $c0"
+  [ "$c0" = 0 ] && pass "h control: no DEBUG line without the option" || fail "h control: DEBUG lines are there without the option, the row proves nothing"
+  OPT=(--set 'keycloak.additionalOptions[0].name=log-level' --set 'keycloak.additionalOptions[0].secret.name=kc-opts' --set 'keycloak.additionalOptions[0].secret.key=log-level')
+  uids > "$WK/old.uids"; upgrade "${OPT[@]}" && pass "h: upgrade with the option from the Secret" || fail "h: upgrade with the option"
+  wait_replaced 2 && pass "h: pods replaced and Ready" || fail "h: pods not replaced"
+  kc -n "$NS" get keycloak keycloak -o json | jq -e '.spec.additionalOptions|any(.name=="log-level" and .secret.name=="kc-opts" and .secret.key=="log-level" and (has("value")|not))' >/dev/null \
+    && pass "h: the CR carries the secret reference and no value" || fail "h: the CR does not carry the secret reference"
+  kc -n "$NS" get pod keycloak-0 -o json | jq -e '[.spec.containers[0].env[]|select(.name=="KC_LOG_LEVEL")|.valueFrom.secretKeyRef.name]==["kc-opts"]' >/dev/null \
+    && pass "h: the pod reads KC_LOG_LEVEL from the Secret" || fail "h: KC_LOG_LEVEL does not come from the Secret"
+  sleep 20; c1=$(dbg); echo "h: DEBUG lines with the option from the Secret: $c1"
+  [ "$c1" -gt 0 ] && pass "h: the option from the Secret took effect (DEBUG lines in the logs)" || fail "h: no DEBUG line, the option from the Secret did not take effect"
+  uids > "$WK/old.uids"; kc -n "$NS" create secret generic kc-opts --from-literal=log-level=INFO --dry-run=client -o yaml | kc apply -f - >/dev/null
+  wait_replaced 2 && pass "h: a changed Secret replaced both pods (the operator restarts them)" || fail "h: the pods were not replaced after the Secret changed"
+  sleep 20; c2=$(dbg); echo "h: DEBUG lines after the Secret says INFO: $c2"
+  [ "$c2" = 0 ] && pass "h: the new value took effect (no DEBUG line)" || fail "h: DEBUG lines remain after the Secret changed"
+  uids > "$WK/old.uids"; upgrade && wait_replaced 2 && pass "h: option removed again" || fail "h: option not removed"
+fi
 
 # ---- f. certificate renewal ---------------------------------------------------------------------------------------------------------------------
-step "f. the serving certificate"
 CERT_ARGS=(--set keycloak.http.certificate.enabled=true --set keycloak.http.tlsSecretName=kc-tls --set keycloak.http.certificate.issuerRef.name=kc-test-ca --set keycloak.image="$IMAGE_NEW")
-KC_ARGS=("${CERT_ARGS[@]}")
-CHANGE_WAIT=72 change "f0 certificate switched on (default strategy)" 2
-F_OK=1; ready_n 2 && cr_ready || F_OK=0
-if [ "$F_OK" = 0 ]; then
-  fail "f: with the certificate on the pods are not Ready; the renewal rows are skipped and the budget rows run without the certificate"
-  CERT_ARGS=(--set keycloak.image="$IMAGE_NEW"); KC_ARGS=("${CERT_ARGS[@]}"); upgrade; waitfor 120 ready_n 2
+F_OK=0
+if want f; then
+  step "f. the serving certificate"
+  KC_ARGS=("${CERT_ARGS[@]}")
+  CHANGE_WAIT=72 change "f0 certificate switched on (default strategy)" 2 any
+  F_OK=1; ready_n 2 && cr_ready || F_OK=0
+  if [ "$F_OK" = 0 ]; then
+    fail "f: with the certificate on the pods are not Ready; the renewal rows are skipped"
+    CERT_ARGS=(--set keycloak.image="$IMAGE_NEW"); KC_ARGS=("${CERT_ARGS[@]}"); upgrade; waitfor 120 ready_n 2
+  else
+    waitfor 24 kc -n "$NS" wait --for=condition=Ready certificate/keycloak-tls --timeout=5s && pass "f: Certificate keycloak-tls Ready" || fail "f: the Certificate is not Ready"
+  fi
 fi
-[ "$F_OK" = 1 ] && { waitfor 24 kc -n "$NS" wait --for=condition=Ready certificate/keycloak-tls --timeout=5s && pass "f: Certificate keycloak-tls Ready" || fail "f: the Certificate is not Ready"; }
 renew() { # <label> <strategy args...>
   local label=$1; shift
   KC_ARGS=("${CERT_ARGS[@]}" "$@")
   upgrade && pass "[$label] strategy set" || fail "[$label] upgrade"
   sleep 75
-  ready_n 2 && cr_ready && pass "[$label] a change of strategy alone restarted nothing and the CR stays Ready" || fail "[$label] pods not Ready after the strategy change"
-  local before after t0 t1 sum0
+  precond "$label" 2 || return 1
+  local t0 sum0 rep fin
   uids > "$WK/old.uids"
   sum0=$(kc -n "$NS" get secret kc-tls -o jsonpath='{.data.tls\.crt}' | sha256sum | cut -c1-16)
-  pe python3 /s/probe.py start
+  pstart "$label" || true
   t0=$(date -u +%s)
   cmctl renew keycloak-tls -n "$NS" --kubeconfig "$KCFG" >/dev/null 2>&1 && pass "[$label] cmctl renew" || fail "[$label] cmctl renew"
   SUM0=$sum0
   secret_changed() { [ "$(kc -n "$NS" get secret kc-tls -o jsonpath='{.data.tls\.crt}' | sha256sum | cut -c1-16)" != "$SUM0" ]; }
   waitfor 24 secret_changed && pass "[$label] a new certificate is in the Secret" || fail "[$label] the Secret did not change"
-  for i in $(seq 1 120); do all_replaced 2 "$WK/old.uids" && break; sleep 5; done
-  all_replaced 2 "$WK/old.uids" && pass "[$label] both pods replaced and Ready after the renewal" || { fail "[$label] the pods were not replaced after the renewal"; diag; }
-  sleep 20; t1=$(date -u +%s)
-  probe_report "$t0" "$t1" "$label"
-  pe python3 /s/probe.py finish | sed "s/^/[$label] /"
-  echo "[$label] $(cond)"
+  wait_replaced 2 && pass "[$label] both pods replaced and Ready after the renewal" || { fail "[$label] the pods were not replaced after the renewal"; diag; }
+  sleep 20
+  rep=$(probe_report "$t0" "$(date -u +%s)" "$label"); echo "$rep"
+  fin=$(pe python3 /s/probe.py finish); echo "[$label] $fin"
+  verdict "$label" roll "$rep" "$fin"
 }
 if [ "$F_OK" = 1 ]; then
   renew "f1 renewal, default strategy" --set keycloak.update.strategy=
@@ -378,55 +488,152 @@ if [ "$F_OK" = 1 ]; then
 fi
 
 # ---- g. disruption budget -------------------------------------------------------------------------------------------------------------------
-step "g. PodDisruptionBudget"
-KC_ARGS=("${CERT_ARGS[@]}")
-upgrade && pass "g: strategy back to the default" || fail "g: upgrade"
-sleep 60; waitfor 60 ready_n 2
-evict() { # <pod>: prints the HTTP outcome of an eviction through the API
-  kc create --raw "/api/v1/namespaces/$NS/pods/$1/eviction" -f - 2>&1 <<JSON | tr '\n' ' ' | cut -c1-300
+evict_one() { # <pod>: ACCEPTED (Status Success), REFUSED (429, "disruption budget"), anything else is ERROR with the text
+  local o
+  o=$(kc create --raw "/api/v1/namespaces/$NS/pods/$1/eviction" -f - 2>&1 <<JSON
 {"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":"$1","namespace":"$NS"}}
 JSON
+)
+  if echo "$o" | grep -q '"status":"Success"'; then echo ACCEPTED
+  elif echo "$o" | grep -q 'TooManyRequests' && echo "$o" | grep -qi 'disruption budget'; then echo REFUSED
+  else echo "ERROR: $(echo "$o" | tr '\n' ' ' | cut -c1-200)"; fi
 }
-g_pair() { # <label> <expect second refused: yes|no>
-  local label=$1 refuse=$2 t0 t1 r0 r1
-  uids > "$WK/old.uids"; pe python3 /s/probe.py start; t0=$(date -u +%s)
-  r0=$(evict keycloak-0); r1=$(evict keycloak-1)
-  echo "[$label] eviction of keycloak-0: $r0"; echo "[$label] eviction of keycloak-1 right after: $r1"
+drain_node() { # <node> <timeout>: DRAIN_RC and DRAIN_S (seconds)
+  local s; s=$(date +%s)
+  kc drain "$1" --ignore-daemonsets --delete-emptydir-data --timeout="$2" > "$WK/drain.log" 2>&1; DRAIN_RC=$?
+  DRAIN_S=$(( $(date +%s) - s ))
+}
+pdb_status() { kc -n "$NS" get pdb "${1:-keycloak}" -o json | jq -c '{currentHealthy:.status.currentHealthy,desiredHealthy:.status.desiredHealthy,disruptionsAllowed:.status.disruptionsAllowed,expectedPods:.status.expectedPods}'; }
+g_pair() { # <label> <yes: the second eviction must be refused | no: both accepted> <roll|any>
+  local label=$1 refuse=$2 expect=$3 p0 p1 r0 r1 t0 rep fin
+  precond "$label" 2 || return 1
+  p0=$(pods_json | jq -r '[.items[]|select(.metadata.deletionTimestamp==null)|.metadata.name]|sort|.[0]'); p1=$(pods_json | jq -r '[.items[]|select(.metadata.deletionTimestamp==null)|.metadata.name]|sort|.[1]')
+  uids > "$WK/old.uids"; pstart "$label" || true; t0=$(date -u +%s)
+  r0=$(evict_one "$p0"); r1=$(evict_one "$p1")
+  echo "[$label] eviction of $p0: $r0"; echo "[$label] eviction of $p1 right after: $r1"
+  [ "$r0" = ACCEPTED ] && pass "[$label] the first eviction was accepted" || fail "[$label] the first eviction was not accepted: $r0"
   if [ "$refuse" = yes ]; then
-    echo "$r1" | grep -qi 'disruption budget' && pass "[$label] the second eviction was refused by the budget" || fail "[$label] the second eviction was not refused"
+    [ "$r1" = REFUSED ] && pass "[$label] the second eviction was refused by the budget (429)" || fail "[$label] the second eviction was not refused by the budget: $r1"
   else
-    echo "$r1" | grep -qi 'disruption budget' && fail "[$label] the second eviction was refused without a budget" || pass "[$label] without a budget both evictions were accepted"
+    [ "$r1" = ACCEPTED ] && pass "[$label] without a budget the second eviction was accepted too" || fail "[$label] the second eviction was not accepted: $r1"
   fi
   for i in $(seq 1 120); do ready_n 2 && cr_ready && break; sleep 5; done
   ready_n 2 && pass "[$label] two pods Ready again" || fail "[$label] two pods not Ready after the evictions"
-  sleep 20; t1=$(date -u +%s)
-  probe_report "$t0" "$t1" "$label" | tee "$WK/g-$label.txt"
-  pe python3 /s/probe.py finish | sed "s/^/[$label] /"
+  sleep 20
+  rep=$(probe_report "$t0" "$(date -u +%s)" "$label"); echo "$rep"; echo "$rep" > "$WK/g-last.txt"
+  fin=$(pe python3 /s/probe.py finish); echo "[$label] $fin"
+  verdict "$label" "$expect" "$rep" "$fin"
 }
-g_pair "g1 two evictions, no budget" no
-grep -q 'page_down_s=0 ' "$WK/g-g1 two evictions, no budget.txt" && fail "control: two evictions without a budget showed NO outage, the prober cannot see one" || pass "control: the prober sees the outage of two simultaneous evictions"
-KC_ARGS=("${CERT_ARGS[@]}" --set keycloak.podDisruptionBudget.enabled=true)
-upgrade && pass "g: keycloak.podDisruptionBudget.enabled=true" || fail "g: upgrade with the budget"
-sleep 15
-kc -n "$NS" get pdb keycloak -o json | jq -e '.spec.maxUnavailable==1 and .spec.unhealthyPodEvictionPolicy=="AlwaysAllow"' >/dev/null && pass "g: the budget has maxUnavailable 1 and AlwaysAllow" || fail "g: the budget is not as rendered"
-echo "MEASURED g: budget status: $(kc -n "$NS" get pdb keycloak -o json | jq -c '{currentHealthy:.status.currentHealthy,desiredHealthy:.status.desiredHealthy,disruptionsAllowed:.status.disruptionsAllowed,expectedPods:.status.expectedPods}')"
-g_pair "g2 two evictions, with the budget" yes
-# a drain of a node that holds a Keycloak pod and NOT the database
-DBNODES=$(kc -n "$NS" get pods -l cnpg.io/cluster=keycloak-db -o jsonpath='{.items[*].spec.nodeName}')
-echo "database pod node(s): $DBNODES; Keycloak: $(pod_nodes)"
-DRAIN=""
-for p in keycloak-0 keycloak-1; do n=$(node_of "$p"); case " $DBNODES " in *" $n "*) ;; *) DRAIN=$n; break;; esac; done
-[ -n "$DRAIN" ] && pass "g3: node $DRAIN holds a Keycloak pod and no database pod" || { fail "g3: every node with a Keycloak pod also holds the database pod, the drain would measure the wrong thing"; DRAIN=""; }
-if [ -n "$DRAIN" ]; then
-  uids > "$WK/old.uids"; pe python3 /s/probe.py start; T0=$(date -u +%s)
-  kc drain "$DRAIN" --ignore-daemonsets --delete-emptydir-data --timeout=420s > "$WK/drain.log" 2>&1 && pass "g3: the drain finished" || { fail "g3: the drain did not finish"; tail -8 "$WK/drain.log"; }
-  for i in $(seq 1 120); do ready_n 2 && cr_ready && break; sleep 5; done
-  ready_n 2 && pass "g3: two Keycloak pods Ready after the drain, on $(pod_nodes)" || fail "g3: two pods not Ready after the drain"
-  sleep 20; T1=$(date -u +%s)
-  probe_report "$T0" "$T1" "g3 drain of one node, with the budget"
-  pe python3 /s/probe.py finish | sed 's/^/[g3] /'
-  grep -c 'cannot evict\|disruption budget' "$WK/drain.log" | sed 's/^/MEASURED g3: lines in the drain log about the budget: /'
-  kc uncordon "$DRAIN" >/dev/null
+if want g; then
+  step "g. PodDisruptionBudget, two instances"
+  KC_ARGS=("${CERT_ARGS[@]}")
+  upgrade && pass "g: strategy back to the default" || fail "g: upgrade"
+  sleep 60
+  rm -f "$WK/g-last.txt"
+  g_pair "g1 two evictions, no budget" no any
+  if [ ! -s "$WK/g-last.txt" ]; then fail "control: g1 was not measured, so the control is not either"
+  elif grep -q 'page_down_s=0 ' "$WK/g-last.txt"; then fail "control: two evictions without a budget showed NO outage, the prober cannot see one"
+  else pass "control: the prober sees the outage of two simultaneous evictions"; fi
+  KC_ARGS=("${CERT_ARGS[@]}" --set keycloak.podDisruptionBudget.enabled=true)
+  upgrade && pass "g: keycloak.podDisruptionBudget.enabled=true" || fail "g: upgrade with the budget"
+  sleep 15
+  kc -n "$NS" get pdb keycloak -o json | jq -e '.spec.maxUnavailable==1 and .spec.unhealthyPodEvictionPolicy=="AlwaysAllow"' >/dev/null && pass "g: the budget has maxUnavailable 1 and AlwaysAllow" || fail "g: the budget is not as rendered"
+  precond "g budget" 2 || true
+  echo "MEASURED g: budget status with two Ready pods: $(pdb_status)"
+  g_pair "g2 two evictions, with the budget" yes roll
+  # a drain of a node that holds a Keycloak pod and NOT the database
+  if precond "g3" 2; then
+    DBNODES=$(kc -n "$NS" get pods -l cnpg.io/cluster=keycloak-db -o jsonpath='{.items[*].spec.nodeName}')
+    echo "database pod node(s): $DBNODES; Keycloak: $(pod_nodes)"
+    DRAIN=""
+    for p in keycloak-0 keycloak-1; do n=$(node_of "$p"); case " $DBNODES " in *" $n "*) ;; *) DRAIN=$n; break;; esac; done
+    if [ -n "$DRAIN" ]; then
+      pass "g3: node $DRAIN holds a Keycloak pod and no database pod"
+      uids > "$WK/old.uids"; pstart g3 || true; T0=$(date -u +%s)
+      drain_node "$DRAIN" 420s
+      [ "$DRAIN_RC" = 0 ] && pass "g3: the drain finished in $DRAIN_S s" || { fail "g3: the drain did not finish ($DRAIN_S s)"; tail -8 "$WK/drain.log"; }
+      for i in $(seq 1 120); do ready_n 2 && cr_ready && break; sleep 5; done
+      ready_n 2 && pass "g3: two Keycloak pods Ready after the drain, on $(pod_nodes)" || fail "g3: two pods not Ready after the drain"
+      sleep 20
+      rep=$(probe_report "$T0" "$(date -u +%s)" "g3 drain of one node, with the budget"); echo "$rep"
+      fin=$(pe python3 /s/probe.py finish); echo "[g3] $fin"
+      verdict g3 roll "$rep" "$fin"
+      echo "MEASURED g3: lines in the drain log about the budget: $(grep -c 'cannot evict\|disruption budget' "$WK/drain.log")"
+      kc uncordon "$DRAIN" >/dev/null
+    else fail "g3: every node with a Keycloak pod also holds the database pod, the drain would measure the wrong thing"; fi
+  fi
+fi
+
+# ---- g4. one instance with the budget ------------------------------------------------------------------------------------------------------
+hib() { kc -n "$NS" annotate cluster.postgresql.cnpg.io keycloak-db "cnpg.io/hibernation=$1" --overwrite >/dev/null; }
+kc_notready() { kc -n "$NS" get pod keycloak-0 -o json | jq -e '.status.conditions|any(.type=="Ready" and .status!="True")' >/dev/null; }
+db_ready() { kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db --timeout=5s; }
+make_unready() { # the database goes away (hibernation), so Keycloak's readiness fails; returns 0 when the pod is not Ready
+  hib on; waitfor 48 kc_notready
+}
+undo_unready() { hib off; waitfor 60 db_ready; waitfor 90 ready_n 1; }
+if want g4; then
+  step "g4. one instance with the budget (a drain must not hang)"
+  KC_ARGS=(--set keycloak.image="$IMAGE_NEW" --set keycloak.instances=1 --set keycloak.podDisruptionBudget.enabled=true)
+  upgrade && pass "g4: instances=1, budget on" || fail "g4: upgrade"
+  sleep 60; waitfor 90 ready_n 1; precond "g4" 1 noprobe || true
+  DBNODE=$(kc -n "$NS" get pods -l cnpg.io/cluster=keycloak-db -o jsonpath='{.items[0].spec.nodeName}')
+  kc cordon "$DBNODE" >/dev/null && echo "g4: the database node $DBNODE is cordoned for the row (the pod must never be drained together with it)"
+  echo "MEASURED g4: budget status, one Ready pod: $(pdb_status)"
+  kc -n "$NS" get pdb keycloak -o json | jq -e '.status.disruptionsAllowed==1' >/dev/null && pass "g4: disruptionsAllowed is 1 with one instance" || fail "g4: disruptionsAllowed is not 1 with one instance"
+  r=$(evict_one keycloak-0)
+  [ "$r" = ACCEPTED ] && pass "g4: one eviction of the only pod is ACCEPTED" || fail "g4: the eviction of the only pod was not accepted: $r"
+  waitfor 90 ready_n 1; precond "g4 after the eviction" 1 noprobe || true
+  N=$(node_of keycloak-0); echo "g4: Keycloak on $N, database on $DBNODE"
+  if [ "$N" != "$DBNODE" ]; then
+    drain_node "$N" 120s
+    [ "$DRAIN_RC" = 0 ] && pass "g4a: with the pod Ready the drain finished in $DRAIN_S s" || { fail "g4a: with the pod Ready the drain did NOT finish ($DRAIN_S s)"; tail -5 "$WK/drain.log"; }
+    kc uncordon "$N" >/dev/null; waitfor 90 ready_n 1; precond "g4a after" 1 noprobe || true
+  else fail "g4a: the Keycloak pod is on the database node, the drain would measure the wrong thing"; fi
+  N=$(node_of keycloak-0)
+  if make_unready; then
+    pass "g4b: the pod is not Ready (database hibernated)"
+    echo "MEASURED g4b: budget status, pod not Ready: $(pdb_status)"
+    drain_node "$N" 120s
+    [ "$DRAIN_RC" = 0 ] && pass "g4b: with the pod NOT Ready the drain finished in $DRAIN_S s" || { fail "g4b: with the pod not Ready the drain did NOT finish ($DRAIN_S s)"; tail -5 "$WK/drain.log"; }
+    kc uncordon "$N" >/dev/null
+  else fail "g4b: could not make the pod not Ready, row not measured"; fi
+  undo_unready || fail "g4: the pod is not Ready again after the database is back"
+  precond "g4 before the controls" 1 noprobe || true
+  # controls: the same drain with a budget of minAvailable 1 and the default policy must hang
+  KC_ARGS=(--set keycloak.image="$IMAGE_NEW" --set keycloak.instances=1)
+  upgrade && pass "g4 control: the chart's budget is off" || fail "g4 control: upgrade"
+  no_pdb() { ! kc -n "$NS" get pdb keycloak; }
+  waitfor 30 no_pdb && pass "g4 control: no chart budget left" || fail "g4 control: the chart's budget is still there"
+  sleep 60; waitfor 90 ready_n 1
+  kc -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: control-min-available
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: keycloak
+      app.kubernetes.io/managed-by: keycloak-operator
+      app.kubernetes.io/instance: keycloak
+      app.kubernetes.io/component: server
+YAML
+  sleep 10; N=$(node_of keycloak-0)
+  echo "MEASURED g4 control: status of minAvailable 1: $(pdb_status control-min-available)"
+  drain_node "$N" 60s
+  if [ "$DRAIN_RC" != 0 ]; then pass "g4 control: with minAvailable 1 and the pod Ready the drain HUNG (stopped after $DRAIN_S s)"
+  else fail "g4 control: with minAvailable 1 the drain finished in $DRAIN_S s, the row proves nothing"; fi
+  kc uncordon "$N" >/dev/null
+  if make_unready; then
+    echo "MEASURED g4 control: status of minAvailable 1, pod not Ready: $(pdb_status control-min-available)"
+    drain_node "$N" 60s
+    echo "MEASURED g4 control: with minAvailable 1 (default policy) and the pod NOT Ready the drain $([ "$DRAIN_RC" = 0 ] && echo "finished in $DRAIN_S s" || echo "hung (stopped after $DRAIN_S s)")"
+    kc uncordon "$N" >/dev/null
+  else fail "g4 control: could not make the pod not Ready"; fi
+  undo_unready || fail "g4: the pod is not Ready again after the database is back"
+  kc -n "$NS" delete pdb control-min-available >/dev/null; kc uncordon "$DBNODE" >/dev/null
 fi
 
 FINISHED=1
