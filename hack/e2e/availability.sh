@@ -21,7 +21,7 @@
 #
 # PLACEMENT: from row a on, every row runs with the REQUIRED spread over nodes (hostname DoNotSchedule, zone ScheduleAnyway) that row a
 # installs, NOT with the operator's default placement. Read the numbers of rows b to g4 as numbers with that placement.
-# ROWS="f g" runs only those rows (default: a b c c3 e h f g s g4). The rows form a chain (b to e change the image and strategy one after
+# ROWS="f g" runs only those rows (default: a b c c3 e h f g m s g4). The rows form a chain (b to e change the image and strategy one after
 # the other from the chart's default), so run a subset from the start of a chain or alone (f, g, g4 set their own values).
 # Before every row a hard PRECONDITION: the expected number of pods Ready with distinct uids, the custom resource Ready and 15 s of clean
 # answers from the prober; if not met the row is NOT measured and the run fails. Every row with an expected outcome (rolling or a
@@ -193,7 +193,7 @@ cond() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.status.conditions[
 node_of() { kc -n "$NS" get pod "$1" -o jsonpath='{.spec.nodeName}'; }
 pod_nodes() { pods_json | jq -r '[.items[]|select(.metadata.deletionTimestamp==null)|.metadata.name+"@"+.spec.nodeName]|sort|join(" ")'; }
 
-want() { case " ${ROWS:-a b c c3 e h f g s g4} " in *" $1 "*) return 0;; esac; return 1; }
+want() { case " ${ROWS:-a b c c3 e h f g m s g4} " in *" $1 "*) return 0;; esac; return 1; }
 probe_clean() { # the last 15 s: at least 12 samples, every token request and every sign-in page answered
   local rep; rep=$(probe_report $(( $(date -u +%s) - 15 )) "$(date -u +%s)" "precondition")
   echo "$rep" | grep -q 'token_failed=0 page_down_s=0 ' && [ "$(echo "$rep" | sed 's/.*samples=\([0-9]*\).*/\1/')" -ge 12 ]
@@ -568,6 +568,20 @@ if want g; then
       kc uncordon "$DRAIN" >/dev/null
     else fail "g3: every node with a Keycloak pod also holds the database pod, the drain would measure the wrong thing"; fi
   fi
+fi
+
+# ---- m. resources: what the pods carry when only requests are set -------------------------------------------------------------------
+if want m; then
+  step "m. keycloak.resources and db.cloudnativepg.resources, only requests"
+  KC_ARGS=(--set keycloak.image="$IMAGE_NEW" --set keycloak.resources.requests.cpu=400m --set db.cloudnativepg.resources.requests.cpu=100m --set db.cloudnativepg.resources.requests.memory=512Mi)
+  upgrade && pass "m: upgrade with requests only" || fail "m: upgrade"
+  sleep 60; waitfor 120 ready_n 2; precond "m" 2 noprobe || true
+  kcres=$(kc -n "$NS" get pod keycloak-0 -o jsonpath='{.spec.containers[0].resources}'); dbres=$(kc -n "$NS" get pod keycloak-db-1 -o jsonpath='{.spec.containers[?(@.name=="postgres")].resources}')
+  echo "MEASURED m: Keycloak pod resources: $kcres"; echo "MEASURED m: database pod resources: $dbres"
+  echo "$kcres" | jq -e '.requests.cpu=="400m" and .requests.memory=="1700Mi" and .limits.memory=="2Gi" and (.limits|has("cpu")|not)' >/dev/null \
+    && pass "m: Keycloak has the CPU request, keeps the operator's memory request and limit, and no CPU limit" || fail "m: Keycloak pod resources are not as expected"
+  echo "$dbres" | jq -e '.requests.cpu=="100m" and .requests.memory=="512Mi" and (has("limits")|not)' >/dev/null \
+    && pass "m: the database has its requests and NO limit" || fail "m: the database pod has a limit or lacks a request"
 fi
 
 # ---- s. one instance: what a change costs -----------------------------------------------------------------------------------------------
