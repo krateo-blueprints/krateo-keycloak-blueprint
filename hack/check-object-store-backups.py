@@ -311,7 +311,7 @@ try:
     expect_fail(chart, "recovery: no clusterName", "recovery.clusterName is required", *S3, "--set", R + "enabled=true")
     expect_fail(chart, "recovery: two targets", "at most one of time, lsn, name", *S3, *REC, "--set", R + "target.time=2026-01-01T12:00:00Z", "--set", R + "target.lsn=0/3000000")
     expect_fail(chart, "recovery: no imageName", "recovery.imageName is required", *S3, "--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored")
-    expect_fail(chart, "recovery: no imageName, the message says how to fill it", "kubectl get cluster keycloak-db -o jsonpath", *S3, "--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored")
+    expect_fail(chart, "recovery: no imageName, the message says how to fill it", "kubectl get cluster NAME -o jsonpath", *S3, "--set", R + "enabled=true", "--set", R + "clusterName=keycloak-db-restored")
     # on-demand base backups
     rc, odt, err = render(chart, *S3, "--set", P + "onDemandBackups={after-enable,pre-upgrade}")
     if rc:

@@ -84,7 +84,7 @@ try:
             {"keycloak": {"networkPolicy": {"https": [{**IPB, "podSelector": {"matchLabels": {"a": "b"}}}]}}}, schema=False)
     refused(chart, "ipBlock with a namespace selector", f"{NP}.http, entry number 1 combines ipBlock with a selector",
             {"keycloak": {"networkPolicy": {"http": [{**IPB, "namespaceSelector": {}}]}}}, schema=False)
-    refused(chart, "peer not an object", f"{NP}.http[0] must be a NetworkPolicy peer", {"keycloak": {"networkPolicy": {"http": ["x"]}}}, schema=False)
+    refused(chart, "peer not an object", f"{NP}.http, entry number 1 must be a NetworkPolicy peer", {"keycloak": {"networkPolicy": {"http": ["x"]}}}, schema=False)
     # refusals by the schema
     refused(chart, "schema: empty peer", "networkPolicy", {"keycloak": {"networkPolicy": {"http": [{}]}}})
     refused(chart, "schema: unknown field in a peer", "additional properties", {"keycloak": {"networkPolicy": {"http": [{"podSelectr": {}}]}}})

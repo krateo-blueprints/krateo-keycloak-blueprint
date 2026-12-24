@@ -98,6 +98,12 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- if not (kindIs "map" $m) }}
 {{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $px "db.cloudnativepg.backup.objectStore.%s must be an object of Secret references; a literal value is not accepted") $label) }}
 {{- end }}
+{{- /* the known credential fields are named in the sentence; any other field that is a literal gets the general sentence below */ -}}
+{{- range $credKey := (ternary (list "applicationCredentials") (list "accessKeyId" "secretAccessKey") (eq $label "google")) }}
+{{- if and (hasKey $m $credKey) (not (kindIs "map" (get $m $credKey))) }}
+{{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $px "db.cloudnativepg.backup.objectStore.%s.%s must be a Secret reference {name, key}; a literal value is not accepted") $label $credKey) }}
+{{- end }}
+{{- end }}
 {{- range $k, $v := $m }}
 {{- if and (not (kindIs "map" $v)) (not (and (eq $label "google") (eq $k "gkeEnvironment"))) }}
 {{- fail (printf (replace "db.cloudnativepg.backup.objectStore" $px "db.cloudnativepg.backup.objectStore.%s: every field must be a Secret reference {name, key}; one is a literal value, which is not accepted (its name is left out of this message)") $label) }}
