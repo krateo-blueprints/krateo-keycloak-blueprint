@@ -36,6 +36,27 @@ double as the CR field reference.
 | `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`spec.proxy.headers`): `""` (none), `forwarded` or `xforwarded`. Whatever the mode, Keycloak believes those headers from any client that can open a connection to it; narrow who can with `keycloak.networkPolicy`. |
 | `keycloak.networkPolicy.{http,https,management}` | `{}` (nothing rendered) | who may connect to the Keycloak pods, passed as they are to `spec.networkPolicy` of the Keycloak CR (the operator's own NetworkPolicy). Each key is a list of standard Kubernetes NetworkPolicyPeer (`podSelector` and/or `namespaceSelector`, or an `ipBlock`), ports `http` 8080, `https` 8443, `management` 9000. See below. |
 | `keycloak.additionalOptions` | `[]` | extra Keycloak options rendered into `spec.additionalOptions` as `{name, value}` pairs — e.g. `{name: hostname-strict, value: "false"}` or `{name: metrics-enabled, value: "true"}`. For the Krateo image the chart always adds `{name: metrics-enabled, value: "true"}` (optimized or not) unless you set a `metrics-enabled` entry yourself, which is kept as is: the image is built with it, and the operator creates the ServiceMonitor from the CR's options, not the image. |
+| `keycloak.truststores` | `[]` (nothing rendered) | private certificate authorities for the connections Keycloak makes itself (a mail server, LDAP, an outside sign-in provider), in addition to the public ones it trusts anyway; rendered into `spec.truststores`. Entries `{name, configMap: {name, optional}}` or `{name, secret: {name, optional}}`, exactly one of the two. See below. |
+
+### A private certificate authority (`keycloak.truststores`)
+
+For the connections Keycloak opens itself: a mail server (`realm.smtp` of the realm chart), LDAP, an outside sign-in provider. Keycloak
+always trusts the public authorities of its Java runtime; an entry here adds a private one to them, it does not replace them.
+
+```yaml
+keycloak:
+  truststores:
+    - name: mail-ca
+      secret:
+        name: mail-ca        # a Secret in the release namespace; any key holding PEM (.pem, .crt) or PKCS12 (.p12, .pfx, .pkcs12, no password)
+```
+
+Each entry has a `name` and exactly one of `configMap` or `secret`; the chart refuses both, neither, a name used twice, and one Secret
+(or ConfigMap) named by two entries. For a Secret, put only the authority's public certificate into it, never a file in which the
+authority keeps its private key.
+
+The Keycloak operator watches the sources like the Secrets it already uses: a source whose content changes restarts Keycloak (a
+rolling update of its pods), and a source that does not exist and is not `optional: true` holds up the start of Keycloak until it does.
 
 ### Restricting who can connect (`keycloak.networkPolicy`)
 

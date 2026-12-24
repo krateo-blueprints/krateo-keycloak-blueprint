@@ -76,6 +76,7 @@ headline knobs:
 | `keycloak.ingress.enabled` / `.className` | `true` / `""` | operator-managed ingress |
 | `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`""`, `forwarded`, `xforwarded`) |
 | `keycloak.networkPolicy.{http,https,management}` | `{}` | who may connect to the Keycloak pods (NetworkPolicy peers, through the operator's own policy); empty = every source |
+| `keycloak.truststores` | `[]` | private certificate authorities Keycloak trusts for its own outgoing connections (mail, LDAP, outside providers), in addition to the public ones: entries `{name, configMap or secret: {name}}`; a changed source restarts Keycloak, a missing one without `optional: true` holds up the start |
 | `db.provider` | `cloudnativepg` | `cloudnativepg` (renders a CNPG `Cluster`) or `external` |
 | `db.cloudnativepg.instances` | `1` | Postgres replicas (`>=3` for HA) |
 | `bootstrapAdmin.enabled` | `true` | render the first-login admin Secret |
