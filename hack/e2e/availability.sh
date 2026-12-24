@@ -21,7 +21,7 @@
 #
 # PLACEMENT: from row a on, every row runs with the REQUIRED spread over nodes (hostname DoNotSchedule, zone ScheduleAnyway) that row a
 # installs, NOT with the operator's default placement. Read the numbers of rows b to g4 as numbers with that placement.
-# ROWS="f g" runs only those rows (default: a b c c3 e h f g g4). The rows form a chain (b to e change the image and strategy one after
+# ROWS="f g" runs only those rows (default: a b c c3 e h f g s g4). The rows form a chain (b to e change the image and strategy one after
 # the other from the chart's default), so run a subset from the start of a chain or alone (f, g, g4 set their own values).
 # Before every row a hard PRECONDITION: the expected number of pods Ready with distinct uids, the custom resource Ready and 15 s of clean
 # answers from the prober; if not met the row is NOT measured and the run fails. Every row with an expected outcome (rolling or a
@@ -33,7 +33,7 @@
 # script stops early. No credential is printed: the prober reads the admin credentials from the cluster's own Secret.
 #
 #   hack/e2e/availability.sh   (from the repo root; needs docker, kind, kubectl, helm, jq, curl, python3)
-# Env: OUT (artifact dir, ./out), KEYCLOAK_IMAGE_OLD (the image to change to, default the previous theme tag of the same Keycloak version).
+# Env: OUT (artifact dir, ./out), KEYCLOAK_IMAGE_OLD (the image to change to, default the previous theme release of the same Keycloak version, so that the Auto row measures the update people really do).
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${CLUSTER_NAME:-kc-avail-e2e}
@@ -41,7 +41,7 @@ CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.28.3}
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.1}
 CMCTL_VERSION=${CMCTL_VERSION:-latest}
 PY_IMAGE=${PY_IMAGE:-docker.io/library/python:3.13-alpine}
-IMAGE_OLD=${KEYCLOAK_IMAGE_OLD:-ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.2.2}
+IMAGE_OLD=${KEYCLOAK_IMAGE_OLD:-ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.0@sha256:9b0923d345b70da14ea1f67e8e712335e201fc2840cb5e8f7b21c716242dd5c2}
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
 WK=$(mktemp -d); KCFG=$(mktemp)
 export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
@@ -193,7 +193,7 @@ cond() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.status.conditions[
 node_of() { kc -n "$NS" get pod "$1" -o jsonpath='{.spec.nodeName}'; }
 pod_nodes() { pods_json | jq -r '[.items[]|select(.metadata.deletionTimestamp==null)|.metadata.name+"@"+.spec.nodeName]|sort|join(" ")'; }
 
-want() { case " ${ROWS:-a b c c3 e h f g g4} " in *" $1 "*) return 0;; esac; return 1; }
+want() { case " ${ROWS:-a b c c3 e h f g s g4} " in *" $1 "*) return 0;; esac; return 1; }
 probe_clean() { # the last 15 s: at least 12 samples, every token request and every sign-in page answered
   local rep; rep=$(probe_report $(( $(date -u +%s) - 15 )) "$(date -u +%s)" "precondition")
   echo "$rep" | grep -q 'token_failed=0 page_down_s=0 ' && [ "$(echo "$rep" | sed 's/.*samples=\([0-9]*\).*/\1/')" -ge 12 ]
@@ -218,8 +218,11 @@ verdict() { # <label> <roll|recreate|any> <report line> <finish line>
   case "$2" in
     roll) echo "$3" | grep -q 'token_failed=0 page_down_s=0 ' && echo "$4" | grep -q 'RESULT SIGNED-IN' \
             && pass "[$1] rolling as expected: no failed request, the sign-in in progress completed" || fail "[$1] expected a rolling change, got: $3 / $4";;
-    recreate) echo "$3" | grep -q 'page_down_s=0 ' && fail "[$1] expected a recreate (an outage), the prober saw none: $3" \
-            || pass "[$1] recreate as expected: the sign-in page was down ($(echo "$3" | sed 's/.*page_down_s=\([0-9]*\).*/\1/') s)";;
+    recreate) local nums samples down
+            nums=$(echo "$3" | sed -n 's/^ROW .*: samples=\([0-9][0-9]*\) token_failed=[0-9][0-9]* page_down_s=\([0-9][0-9]*\) longest_stretch_s=[0-9][0-9]*$/\1 \2/p')
+            samples=${nums% *}; down=${nums#* }
+            if [ -n "$nums" ] && [ "$samples" -ge 12 ] && [ "$down" -gt 0 ]; then pass "[$1] recreate as expected: the sign-in page was down $down s ($samples samples)"
+            else fail "[$1] expected a recreate: needs a report with at least 12 samples and page_down_s above 0, got: '$3'"; fi;;
   esac
 }
 image_is() { pods_json | jq -e --arg i "$1" '[.items[]|select(.metadata.deletionTimestamp==null)|.spec.containers[0].image]|length>0 and all(.==$i)' >/dev/null; }
@@ -450,8 +453,11 @@ CERT_ARGS=(--set keycloak.http.certificate.enabled=true --set keycloak.http.tlsS
 F_OK=0
 if want f; then
   step "f. the serving certificate"
+  # f0 measures switching the certificate on ALONE: same image and default strategy before and after
+  KC_ARGS=(--set keycloak.image="$IMAGE_NEW")
+  uids > "$WK/old.uids"; upgrade; waitfor 120 image_is "$IMAGE_NEW"; sleep 60; precond "f0 setup" 2 noprobe || true
   KC_ARGS=("${CERT_ARGS[@]}")
-  CHANGE_WAIT=72 change "f0 certificate switched on (default strategy)" 2 any
+  CHANGE_WAIT=72 change "f0 certificate switched on, image and strategy unchanged" 2 any
   F_OK=1; ready_n 2 && cr_ready || F_OK=0
   if [ "$F_OK" = 0 ]; then
     fail "f: with the certificate on the pods are not Ready; the renewal rows are skipped"
@@ -562,6 +568,21 @@ if want g; then
       kc uncordon "$DRAIN" >/dev/null
     else fail "g3: every node with a Keycloak pod also holds the database pod, the drain would measure the wrong thing"; fi
   fi
+fi
+
+# ---- s. one instance: what a change costs -----------------------------------------------------------------------------------------------
+if want s; then
+  step "s. one instance: image change, Auto, switching the certificate on"
+  S_IMG_ARGS=(--set keycloak.instances=1 --set keycloak.http.certificate.allowSingleInstance=true)
+  KC_ARGS=(--set keycloak.image="$IMAGE_NEW" "${S_IMG_ARGS[@]}")
+  upgrade && pass "s: one instance, default strategy, default image" || fail "s: upgrade"
+  sleep 60; waitfor 120 image_is "$IMAGE_NEW"; waitfor 90 ready_n 1
+  KC_ARGS=(--set keycloak.image="$IMAGE_OLD" "${S_IMG_ARGS[@]}")
+  change "s1 one instance, default strategy, image change" 1 any
+  KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_NEW" "${S_IMG_ARGS[@]}")
+  change "s2 one instance, Auto, image change" 1 any
+  KC_ARGS=(--set keycloak.update.strategy=Auto --set keycloak.image="$IMAGE_NEW" "${S_IMG_ARGS[@]}" --set keycloak.http.certificate.enabled=true --set keycloak.http.tlsSecretName=kc-tls --set keycloak.http.certificate.issuerRef.name=kc-test-ca)
+  change "s3 one instance, certificate switched on alone" 1 any
 fi
 
 # ---- g4. one instance with the budget ------------------------------------------------------------------------------------------------------
