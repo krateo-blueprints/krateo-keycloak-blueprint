@@ -238,7 +238,7 @@ change() {
     all_replaced "$n" "$WK/old.uids" && break
     jobs=$(kc -n "$NS" get pods -l app=keycloak-update-job -o json 2>/dev/null | jq -c --arg since "$(date -u -d "@$t0" +%Y-%m-%dT%H:%M:%SZ)" '[.items[]|select(.metadata.creationTimestamp>=$since)|{pod:.metadata.name,init:[.status.initContainerStatuses[]?|{n:.name,exit:.state.terminated.exitCode}],c:[.status.containerStatuses[]?|{n:.name,exit:.state.terminated.exitCode}]}]' 2>/dev/null)
     [ -n "$jobs" ] && [ "$jobs" != "[]" ] && echo "$jobs" > "$WK/job-$label.json"
-    kc -n "$NS" get pods -l app=keycloak-update-job -o json 2>/dev/null | jq -r --arg t "$(( $(date -u +%s) - t0 ))" '.items[]|"+\($t)s \(.metadata.name) \(.status.phase) \([.status.conditions[]?|select(.type=="PodScheduled" and .status=="False")|.reason]|join(","))"' >> "$WK/jobph-$label.txt" 2>/dev/null
+    kc -n "$NS" get pods -l app=keycloak-update-job -o json 2>/dev/null | jq -r --arg t "$(( $(date -u +%s) - t0 ))" --arg since "$(date -u -d "@$t0" +%Y-%m-%dT%H:%M:%SZ)" '.items[]|select(.metadata.creationTimestamp>=$since)|"+\($t)s \(.metadata.name) \(.status.phase) \([.status.conditions[]?|select(.type=="PodScheduled" and .status=="False")|.reason]|join(","))"' >> "$WK/jobph-$label.txt" 2>/dev/null
     sleep 5
   done
   t1=$(date -u +%s)
@@ -571,36 +571,48 @@ db_ready() { kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/k
 make_unready() { # the database goes away (hibernation), so Keycloak's readiness fails; returns 0 when the pod is not Ready
   hib on; waitfor 48 kc_notready
 }
-undo_unready() { hib off; waitfor 60 db_ready; waitfor 90 ready_n 1; }
+undo_unready() { # the database pod needs its own node (local storage), so it is uncordoned; a crash-looping pod waits out a backoff, so it is replaced
+  kc uncordon "$DBNODE" >/dev/null; hib off; waitfor 60 db_ready || return 1
+  kc -n "$NS" delete pod keycloak-0 --wait=false >/dev/null; waitfor 90 ready_n 1
+}
+off_db() { # make sure the only Keycloak pod is NOT on the database node before a drain
+  if [ "$(node_of keycloak-0)" = "$DBNODE" ]; then
+    kc cordon "$DBNODE" >/dev/null; kc -n "$NS" delete pod keycloak-0 --wait=false >/dev/null; sleep 5; waitfor 90 ready_n 1; kc uncordon "$DBNODE" >/dev/null
+  fi
+  [ "$(node_of keycloak-0)" != "$DBNODE" ]
+}
 if want g4; then
   step "g4. one instance with the budget (a drain must not hang)"
   KC_ARGS=(--set keycloak.image="$IMAGE_NEW" --set keycloak.instances=1 --set keycloak.podDisruptionBudget.enabled=true)
   upgrade && pass "g4: instances=1, budget on" || fail "g4: upgrade"
   sleep 60; waitfor 90 ready_n 1; precond "g4" 1 noprobe || true
   DBNODE=$(kc -n "$NS" get pods -l cnpg.io/cluster=keycloak-db -o jsonpath='{.items[0].spec.nodeName}')
-  kc cordon "$DBNODE" >/dev/null && echo "g4: the database node $DBNODE is cordoned for the row (the pod must never be drained together with it)"
+  kc cordon "$DBNODE" >/dev/null && echo "g4: the database node $DBNODE is cordoned until the pod has left it; every drain is of a node WITHOUT the database pod"
   echo "MEASURED g4: budget status, one Ready pod: $(pdb_status)"
   kc -n "$NS" get pdb keycloak -o json | jq -e '.status.disruptionsAllowed==1' >/dev/null && pass "g4: disruptionsAllowed is 1 with one instance" || fail "g4: disruptionsAllowed is not 1 with one instance"
   r=$(evict_one keycloak-0)
   [ "$r" = ACCEPTED ] && pass "g4: one eviction of the only pod is ACCEPTED" || fail "g4: the eviction of the only pod was not accepted: $r"
   waitfor 90 ready_n 1; precond "g4 after the eviction" 1 noprobe || true
+  kc uncordon "$DBNODE" >/dev/null
   N=$(node_of keycloak-0); echo "g4: Keycloak on $N, database on $DBNODE"
-  if [ "$N" != "$DBNODE" ]; then
+  if off_db; then N=$(node_of keycloak-0)
     drain_node "$N" 120s
     [ "$DRAIN_RC" = 0 ] && pass "g4a: with the pod Ready the drain finished in $DRAIN_S s" || { fail "g4a: with the pod Ready the drain did NOT finish ($DRAIN_S s)"; tail -5 "$WK/drain.log"; }
     kc uncordon "$N" >/dev/null; waitfor 90 ready_n 1; precond "g4a after" 1 noprobe || true
   else fail "g4a: the Keycloak pod is on the database node, the drain would measure the wrong thing"; fi
   N=$(node_of keycloak-0)
-  if make_unready; then
+  if off_db && make_unready; then
     pass "g4b: the pod is not Ready (database hibernated)"
     echo "MEASURED g4b: budget status, pod not Ready: $(pdb_status)"
     drain_node "$N" 120s
     [ "$DRAIN_RC" = 0 ] && pass "g4b: with the pod NOT Ready the drain finished in $DRAIN_S s" || { fail "g4b: with the pod not Ready the drain did NOT finish ($DRAIN_S s)"; tail -5 "$WK/drain.log"; }
     kc uncordon "$N" >/dev/null
   else fail "g4b: could not make the pod not Ready, row not measured"; fi
-  undo_unready || fail "g4: the pod is not Ready again after the database is back"
-  precond "g4 before the controls" 1 noprobe || true
+  undo_unready && pass "g4: the database is back and the pod is Ready" || fail "g4: the pod is not Ready again after the database is back"
+  CONTROLS=1; precond "g4 before the controls" 1 noprobe || CONTROLS=0
   # controls: the same drain with a budget of minAvailable 1 and the default policy must hang
+  [ "$CONTROLS" = 1 ] || fail "g4 control: the pod is not Ready, the controls are NOT run"
+  if [ "$CONTROLS" = 1 ]; then
   KC_ARGS=(--set keycloak.image="$IMAGE_NEW" --set keycloak.instances=1)
   upgrade && pass "g4 control: the chart's budget is off" || fail "g4 control: upgrade"
   no_pdb() { ! kc -n "$NS" get pdb keycloak; }
@@ -620,8 +632,10 @@ spec:
       app.kubernetes.io/instance: keycloak
       app.kubernetes.io/component: server
 YAML
-  sleep 10; N=$(node_of keycloak-0)
+  sleep 10; off_db; N=$(node_of keycloak-0)
   echo "MEASURED g4 control: status of minAvailable 1: $(pdb_status control-min-available)"
+  kc -n "$NS" get pdb control-min-available -o json | jq -e '.status.currentHealthy==1 and .status.disruptionsAllowed==0' >/dev/null \
+    && pass "g4 control: the pod is Ready (currentHealthy 1) and the control budget allows 0 disruptions" || fail "g4 control: the pod is not healthy under the control budget, the control proves nothing"
   drain_node "$N" 60s
   if [ "$DRAIN_RC" != 0 ]; then pass "g4 control: with minAvailable 1 and the pod Ready the drain HUNG (stopped after $DRAIN_S s)"
   else fail "g4 control: with minAvailable 1 the drain finished in $DRAIN_S s, the row proves nothing"; fi
@@ -633,7 +647,9 @@ YAML
     kc uncordon "$N" >/dev/null
   else fail "g4 control: could not make the pod not Ready"; fi
   undo_unready || fail "g4: the pod is not Ready again after the database is back"
-  kc -n "$NS" delete pdb control-min-available >/dev/null; kc uncordon "$DBNODE" >/dev/null
+  kc -n "$NS" delete pdb control-min-available >/dev/null
+  fi
+  kc uncordon "$DBNODE" >/dev/null
 fi
 
 FINISHED=1
