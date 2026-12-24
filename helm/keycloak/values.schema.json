@@ -37,7 +37,8 @@
                   }
                 },
                 "extraDnsNames": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                "duration": { "type": "string", "pattern": "^([0-9]+h)?$" }
+                "duration": { "type": "string", "pattern": "^([0-9]+h)?$" },
+                "allowSingleInstance": { "type": "boolean" }
               }
             }
           }

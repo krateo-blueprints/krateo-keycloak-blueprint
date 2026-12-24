@@ -73,6 +73,7 @@ headline knobs:
 | `keycloak.hostname` | `https://keycloak.example.com` | the stable external base URL the OIDC clients reach, **including `https://`** — Keycloak builds the issuer from it (federation is hostname-sensitive) |
 | `keycloak.instances` | `1` | server replicas |
 | `keycloak.http.httpEnabled` / `.tlsSecretName` | `true` / `""` | plain HTTP vs terminate TLS at Keycloak |
+| `keycloak.http.certificate.{enabled,issuerRef,extraDnsNames,duration,allowSingleInstance}` | `false`, ClusterIssuer `krateo-private-ca`, `[]`, `""`, `false` | TLS for internal connections as an option: cert-manager issues Keycloak's serving certificate into `tlsSecretName`. Every renewal restarts Keycloak, so the render is refused with `keycloak.instances` below 2 unless `allowSingleInstance: true` (about 11 s without a sign-in page with one instance, none with two; see [configuration](docs/configuration.md)) |
 | `keycloak.ingress.enabled` / `.className` | `true` / `""` | operator-managed ingress |
 | `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`""`, `forwarded`, `xforwarded`) |
 | `keycloak.networkPolicy.{http,https,management}` | `{}` | who may connect to the Keycloak pods (NetworkPolicy peers, through the operator's own policy); empty = every source |

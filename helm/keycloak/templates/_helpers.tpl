@@ -232,3 +232,18 @@ Input: dict "c" (.Values.db.cloudnativepg).
     {{- end }}
 {{- end -}}
 {{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     keycloak.checkCertificateInstances -- refuses a serving certificate (keycloak.http.certificate.enabled) with fewer
+     than two instances, unless keycloak.http.certificate.allowSingleInstance is true. Every renewal changes the Secret the
+     operator hashes into the pod template, so Keycloak restarts at every renewal; with one instance that is a gap with no
+     sign-in page and a sign-in in progress starts over, with two the restart is rolling and neither happens. Read with dig
+     and default, so an upgrade with --reuse-values from a release without the keys behaves as the defaults (instances 1,
+     allowSingleInstance false). Called from templates/certificate.yaml only when the certificate is enabled.
+     --------------------------------------------------------------------------------------- */}}
+{{- define "keycloak.checkCertificateInstances" -}}
+{{- $n := int (.Values.keycloak.instances | default 1) -}}
+{{- if and (lt $n 2) (not (dig "http" "certificate" "allowSingleInstance" false .Values.keycloak)) -}}
+{{- fail (printf "keycloak.http.certificate.enabled with keycloak.instances=%d: every renewal of the certificate restarts Keycloak, and with one instance sign-in is unavailable for the length of the restart and a sign-in in progress has to start over. Set keycloak.instances: 2 (the restart is then rolling), or keycloak.http.certificate.allowSingleInstance: true to accept the gap" $n) -}}
+{{- end -}}
+{{- end -}}

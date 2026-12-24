@@ -31,6 +31,7 @@ double as the CR field reference.
 | `keycloak.http.certificate.issuerRef.{kind,name}` | `ClusterIssuer` / `krateo-private-ca` | the issuer, e.g. [krateo-private-ca](https://github.com/krateo-blueprints/krateo-private-ca), whose issuance policy must allow those names from this namespace. |
 | `keycloak.http.certificate.extraDnsNames` | `[]` | additional DNS names. |
 | `keycloak.http.certificate.duration` | `""` | certificate lifetime; set it when the issuer's policy bounds the duration. |
+| `keycloak.http.certificate.allowSingleInstance` | `false` | with `certificate.enabled` and `keycloak.instances` below 2 the render is refused unless this is `true`. Every renewal restarts Keycloak: with one instance the sign-in page is unavailable for about 11 s and a sign-in in progress starts over; with two the restart is rolling and neither happens (measured once each; open sessions continue in both). Set `keycloak.instances: 2`, or `true` to accept the gap, e.g. when the renewal time is one you chose in a quiet period. |
 | `keycloak.ingress.enabled` | `true` | render the operator-managed ingress (`spec.ingress.enabled`). |
 | `keycloak.ingress.className` | `""` | ingress class; empty uses the cluster default. |
 | `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`spec.proxy.headers`): `""` (none), `forwarded` or `xforwarded`. Whatever the mode, Keycloak believes those headers from any client that can open a connection to it; narrow who can with `keycloak.networkPolicy`. |

@@ -141,6 +141,13 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-truststores.py
 
+      # keycloak.http.certificate.allowSingleInstance: a serving certificate with one instance is refused unless accepted.
+      - name: Gate the single-instance certificate refusal (hack/check-single-instance.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-single-instance.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail

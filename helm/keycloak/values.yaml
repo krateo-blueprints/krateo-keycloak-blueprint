@@ -54,6 +54,13 @@ keycloak:
       extraDnsNames: []
       # Empty = the issuer's default; set it when the issuer's policy bounds the duration.
       duration: ""
+      # Every renewal of the certificate restarts Keycloak (the operator hashes the Secret into the pod
+      # template). With ONE instance that is a gap of about 11 s without a sign-in page, and a sign-in in
+      # progress has to start over; with TWO the restart is rolling and neither happens (measured once, each;
+      # open sessions continue in both). So the render is refused when `certificate.enabled` is true and
+      # `keycloak.instances` is below 2, unless this is true: it accepts the gap, e.g. when the renewal time
+      # is one you chose in a quiet period.
+      allowSingleInstance: false
 
   ingress:
     enabled: true
