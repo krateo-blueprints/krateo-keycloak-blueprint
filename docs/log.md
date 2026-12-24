@@ -23,6 +23,8 @@ Curated history; release notes live in GitHub Releases.
 
 **keycloak**: `keycloak.additionalOptions` entries now take `secret: {name, key}` instead of `value`, so a sensitive option is never in the values in clear text. Exactly one of the two per entry; both or neither fails the render with the entry number; an empty string as `value` stays valid; without `secret` the render is byte for byte the same. A changed Secret restarts the pods as a rolling update (read in the operator 26.8.3).
 
+**keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.1`, pinned by digest. The default image carries the sign-in pages 0.3.1 (the authenticator app set-up fits a small window).
+
 ## 2026-12-24 — 0.18.0: `keycloak.truststores`, a private certificate authority for Keycloak's outgoing connections
 
 **keycloak**: new `keycloak.truststores` (default `[]`: nothing rendered, the render is unchanged) renders the Keycloak CR's `spec.truststores`. Each entry names a ConfigMap or a Secret holding the public certificate of a private authority; Keycloak then trusts it for the connections it opens itself (a mail server, LDAP, an outside sign-in provider), in addition to the public authorities it trusts anyway. The chart refuses both sources, neither, a name used twice and one source named twice. A changed source restarts Keycloak; a missing one without `optional: true` stops Keycloak from starting, also on a running installation (measured: the pod is replaced and stays in ContainerCreating until the source exists). The refusal also covers a Secret name over 45 characters, a ConfigMap name over 42, or either with a dot. Checked by `hack/check-truststores.py` (lint).
