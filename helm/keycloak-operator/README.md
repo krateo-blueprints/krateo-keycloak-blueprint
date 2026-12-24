@@ -17,7 +17,7 @@ renders. The operator's version is this chart's `appVersion`.
   The chart gives the operator its rights only in the namespace it is installed in. If `watchNamespaces` names another namespace, a
   list with other namespaces, or `JOSDK_WATCH_ALL`, you have to grant the same rights there yourself; without them the operator
   restarts again and again and never becomes ready.
-- Install it once per cluster. Its cluster roles and the CRDs have fixed names.
+- Install it once per cluster; nothing checks this. Its cluster roles and the CRDs have fixed names.
 - A small or busy node can need more time for the first start: raise `startupProbe.failureThreshold` (for example to 30, about five
   minutes).
 
@@ -46,6 +46,6 @@ kubectl delete crd keycloaks.k8s.keycloak.org keycloakrealmimports.k8s.keycloak.
 ```
 
 Installing the chart again takes the kept CRDs over when the release name and the namespace are the same as before. With another name
-or namespace Helm refuses (`invalid ownership metadata`).
+or namespace plain Helm refuses (`invalid ownership metadata`). Installed through Krateo, a second installation takes the CRDs over without a message, so make sure there is only one.
 
 More: [configuration and usage](https://github.com/krateo-blueprints/krateo-keycloak-blueprint/tree/main/docs).
