@@ -20,7 +20,7 @@ from pathlib import Path
 import yaml
 
 CHART = Path("helm/keycloak")
-BASE = ["--set", "keycloak.ingress.enabled=false", "--set", "bootstrapAdmin.secret.password=pinned",
+BASE = ["--set", "keycloak.image=ghcr.io/krateo-blueprints/krateo-keycloak:pinned-for-this-gate", "--set", "keycloak.ingress.enabled=false", "--set", "bootstrapAdmin.secret.password=pinned",
         "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
 errors = []
 work = Path(tempfile.mkdtemp(prefix="additional-options-"))

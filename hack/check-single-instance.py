@@ -21,7 +21,7 @@ import yaml
 
 CHART = Path("helm/keycloak")
 C = "keycloak.http.certificate"
-BASE = ["--set", "keycloak.ingress.enabled=false", "--set", "bootstrapAdmin.secret.password=pinned",
+BASE = ["--set", "keycloak.image=ghcr.io/krateo-blueprints/krateo-keycloak:pinned-for-this-gate", "--set", "keycloak.ingress.enabled=false", "--set", "bootstrapAdmin.secret.password=pinned",
         "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
 ON = ["--set", f"{C}.enabled=true", "--set", "keycloak.http.tlsSecretName=kc-tls"]
 errors = []

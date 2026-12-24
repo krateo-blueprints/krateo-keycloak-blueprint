@@ -18,7 +18,7 @@ import yaml
 
 CHART = Path("helm/keycloak")
 T = "keycloak.truststores"
-PIN = ["--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
+PIN = ["--set", "keycloak.image=ghcr.io/krateo-blueprints/krateo-keycloak:pinned-for-this-gate", "--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
 errors = []
 work = Path(tempfile.mkdtemp(prefix="truststores-"))
 
