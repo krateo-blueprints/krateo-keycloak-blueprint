@@ -340,6 +340,21 @@
             "properties": { "name": { "type": "string" }, "value": { "type": "string" } },
             "required": ["name", "value"]
           }
+        },
+        "truststores": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "Private certificate authorities Keycloak trusts for its outgoing connections, in addition to the public ones. Each entry: name plus exactly one of configMap or secret (the chart refuses both, neither, or a name or source used twice).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 63 },
+              "configMap": { "type": "object", "additionalProperties": false, "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 253 }, "optional": { "type": "boolean" } } },
+              "secret": { "type": "object", "additionalProperties": false, "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 253 }, "optional": { "type": "boolean" } } }
+            }
+          }
         }
       }
     },

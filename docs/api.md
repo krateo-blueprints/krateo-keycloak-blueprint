@@ -99,6 +99,7 @@ fields the chart sets:
 | `spec.networkPolicy.{http,https,management}` | `keycloak.networkPolicy.*` | each list passed as given; a list that is empty, or the whole key `{}`, renders nothing (the operator's default policy, open to every source, stays) |
 | `spec.bootstrapAdmin.user.secret` | `bootstrapAdmin.secret.name` | rendered only when `bootstrapAdmin.enabled` |
 | `spec.additionalOptions` | `keycloak.additionalOptions` | `{name, value}` list, omitted when empty |
+| `spec.truststores.<name>` | `keycloak.truststores` | `{name, configMap or secret: {name, optional}}` list; one entry per authority, exactly one source each; omitted when empty |
 
 ### `Cluster` — the CloudNativePG database (cloudnativepg mode only)
 

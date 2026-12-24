@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-24 — 0.18.0: `keycloak.truststores`, a private certificate authority for Keycloak's outgoing connections
+
+**keycloak**: new `keycloak.truststores` (default `[]`: nothing rendered, the render is unchanged) renders the Keycloak CR's `spec.truststores`. Each entry names a ConfigMap or a Secret holding the public certificate of a private authority; Keycloak then trusts it for the connections it opens itself (a mail server, LDAP, an outside sign-in provider), in addition to the public authorities it trusts anyway. The chart refuses both sources, neither, a name used twice and one source named twice. A changed source restarts Keycloak; a missing one without `optional: true` stops Keycloak from starting, also on a running installation (measured: the pod is replaced and stays in ContainerCreating until the source exists). The refusal also covers a Secret name over 45 characters, a ConfigMap name over 42, or either with a dot. Checked by `hack/check-truststores.py` (lint).
+
 ## 2026-12-24 — 0.17.0: `keycloak.image` 26.8.3-0.3.0, Italian next to English
 
 **keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.0`, pinned by digest: the same Keycloak 26.8.3, only pages and mails change. They have Italian texts next to the English ones; a language shows only when the realm lists it (`internationalizationEnabled`, `supportedLocales`), so without these settings everything stays English. A first sign-in through an outside identity provider that cannot be completed ends with one plain sentence. Keycloak restarts once on upgrade; the database is not migrated.

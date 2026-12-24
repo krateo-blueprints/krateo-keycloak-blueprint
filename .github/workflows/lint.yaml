@@ -133,6 +133,14 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-wal-storage.py
 
+      # keycloak.truststores: a private certificate authority for Keycloak's outgoing connections. Off renders nothing and
+      # equals origin/main; on reaches spec.truststores; both, neither, a repeated name or source are refused.
+      - name: Gate keycloak.truststores (hack/check-truststores.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-truststores.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail

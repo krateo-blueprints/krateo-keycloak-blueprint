@@ -93,6 +93,18 @@ keycloak:
   #  - name: metrics-enabled
   #    value: "true"
 
+  # A private certificate authority for the connections Keycloak makes itself (a mail server, LDAP, an outside
+  # sign-in provider), IN ADDITION to the public authorities it trusts anyway. Rendered into spec.truststores.
+  # Each entry has a name and exactly one source in the release namespace: a ConfigMap or a Secret holding the
+  # authority's PUBLIC certificate as PEM (.pem or .crt) or PKCS12 (.p12, .pfx, .pkcs12, no password). Never put a
+  # private key into it. A changed or removed source restarts Keycloak; a source that does not exist and is not
+  # `optional: true` holds up the start. Empty: nothing is rendered.
+  truststores: []
+  #  - name: mail-ca
+  #    secret:
+  #      name: mail-ca
+  #      optional: false
+
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------

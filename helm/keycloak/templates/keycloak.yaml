@@ -120,3 +120,47 @@ spec:
   additionalOptions:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- $ts := .Values.keycloak.truststores | default list }}
+  {{- if $ts }}
+  truststores:
+    {{- $seen := dict }}
+    {{- $src := dict }}
+    {{- range $ts }}
+    {{- $n := toString (.name | default "") }}
+    {{- if not $n }}
+    {{- fail "keycloak.truststores: every entry needs a name" }}
+    {{- end }}
+    {{- if hasKey $seen $n }}
+    {{- fail (printf "keycloak.truststores: the name %q is used twice" $n) }}
+    {{- end }}
+    {{- $_ := set $seen $n true }}
+    {{- if and .configMap .secret }}
+    {{- fail (printf "keycloak.truststores[%s]: set configMap or secret, not both" $n) }}
+    {{- end }}
+    {{- if not (or .configMap .secret) }}
+    {{- fail (printf "keycloak.truststores[%s]: set one of configMap or secret" $n) }}
+    {{- end }}
+    {{- $kind := ternary "configMap" "secret" (not (not .configMap)) }}
+    {{- $ref := get . $kind }}
+    {{- if not $ref.name }}
+    {{- fail (printf "keycloak.truststores[%s].%s.name is required" $n $kind) }}
+    {{- end }}
+    {{- /* the operator names the pod volume "truststore-secret-<name>" or "truststore-configmap-<name>": a volume name is a DNS label (63 characters at most, no dot) */ -}}
+    {{- $maxLen := ternary 42 45 (eq $kind "configMap") }}
+    {{- if or (gt (len $ref.name) $maxLen) (contains "." $ref.name) }}
+    {{- fail (printf "keycloak.truststores[%s]: the %s name %q must have at most %d characters and no dot (the operator builds the pod volume name from it)" $n $kind $ref.name $maxLen) }}
+    {{- end }}
+    {{- /* the operator mounts a source by ITS name: two entries naming the same Secret (or ConfigMap) would be one volume twice */ -}}
+    {{- $key := printf "%s/%s" $kind $ref.name }}
+    {{- if hasKey $src $key }}
+    {{- fail (printf "keycloak.truststores[%s]: the %s %q is already used by another entry" $n $kind $ref.name) }}
+    {{- end }}
+    {{- $_ := set $src $key true }}
+    {{ $n | quote }}:
+      {{ $kind }}:
+        name: {{ $ref.name | quote }}
+        {{- if hasKey $ref "optional" }}
+        optional: {{ $ref.optional }}
+        {{- end }}
+    {{- end }}
+  {{- end }}
