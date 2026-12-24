@@ -27,6 +27,10 @@ Curated history; release notes live in GitHub Releases.
 
 **keycloak**: new `keycloak.resources` and `db.cloudnativepg.resources` (default `{}`: nothing rendered, the render is unchanged) set resource requests and limits for Keycloak and its database. Without a CPU request a pod is served last on a node whose CPUs are all in use; the README has measured sign-in times and a recommendation. A change replaces the pods: set both keys together with an upgrade that restarts them anyway.
 
+## 2026-12-24 — 0.18.1: a README in the `keycloak-operator` package
+
+**keycloak-operator**: the package carries a README: install it in the namespace it watches (the chart grants the operator's rights only there), the values, and what stays after the chart is deleted (the four CRDs and every Keycloak object). **keycloak**: unchanged. Documentation only; no template or value changes.
+
 ## 2026-12-24 — 0.18.0: `keycloak.truststores`, a private certificate authority for Keycloak's outgoing connections
 
 **keycloak**: new `keycloak.truststores` (default `[]`: nothing rendered, the render is unchanged) renders the Keycloak CR's `spec.truststores`. Each entry names a ConfigMap or a Secret holding the public certificate of a private authority; Keycloak then trusts it for the connections it opens itself (a mail server, LDAP, an outside sign-in provider), in addition to the public authorities it trusts anyway. The chart refuses both sources, neither, a name used twice and one source named twice. A changed source restarts Keycloak; a missing one without `optional: true` stops Keycloak from starting, also on a running installation (measured: the pod is replaced and stays in ContainerCreating until the source exists). The refusal also covers a Secret name over 45 characters, a ConfigMap name over 42, or either with a dot. Checked by `hack/check-truststores.py` (lint).
