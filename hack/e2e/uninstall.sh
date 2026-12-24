@@ -70,6 +70,8 @@ out=$(inst); rc=$?
 say "install again with the same release name: exit $rc"; echo "$out" | head -6 | cut -c1-300 | sed 's/^/UNINSTALL   helm: /'
 if [ "$rc" = 0 ]; then
   waitfor 120 ready && say "second install Ready" || { say "second install NOT Ready"; kc -n "$NS" get pods | sed 's/^/UNINSTALL   /'; }
+  SVC=$(kc -n "$NS" get svc keycloak-service -o jsonpath='{.spec.clusterIP}'); export BASE=http://$SVC:8080   # a new Service has a new address
+  waitfor 24 curl -fs "$BASE/realms/master"
   NEWHASH=$(admin_pw | sha256sum | cut -c1-16)
   say "the admin Secret of the second install holds $([ "$NEWHASH" = "$OLDHASH" ] && echo "the SAME password as before" || echo "a DIFFERENT password than before")"
   say "the OLD admin password against the second install: HTTP $(admin_ok "$(cat "$WK/oldadmin")")"
