@@ -52,7 +52,9 @@ keycloak:
 ```
 
 Each entry has a `name` and exactly one of `configMap` or `secret`; the chart refuses both, neither, a name used twice, and one Secret
-(or ConfigMap) named by two entries. For a Secret, put only the authority's public certificate into it, never a file in which the
+(or ConfigMap) named by two entries. The operator builds the pod volume name from the source name (`truststore-secret-<name>`,
+`truststore-configmap-<name>`), and a volume name has at most 63 characters and no dot: a Secret name over 45 characters, a ConfigMap
+name over 42, or either with a dot, is refused at render instead of failing when the pod is created. For a Secret, put only the authority's public certificate into it, never a file in which the
 authority keeps its private key.
 
 The Keycloak operator watches the sources like the Secrets it already uses: a source whose content changes restarts Keycloak (a

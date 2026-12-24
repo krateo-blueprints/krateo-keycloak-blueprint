@@ -145,6 +145,11 @@ spec:
     {{- if not $ref.name }}
     {{- fail (printf "keycloak.truststores[%s].%s.name is required" $n $kind) }}
     {{- end }}
+    {{- /* the operator names the pod volume "truststore-secret-<name>" or "truststore-configmap-<name>": a volume name is a DNS label (63 characters at most, no dot) */ -}}
+    {{- $maxLen := ternary 42 45 (eq $kind "configMap") }}
+    {{- if or (gt (len $ref.name) $maxLen) (contains "." $ref.name) }}
+    {{- fail (printf "keycloak.truststores[%s]: the %s name %q must have at most %d characters and no dot (the operator builds the pod volume name from it)" $n $kind $ref.name $maxLen) }}
+    {{- end }}
     {{- /* the operator mounts a source by ITS name: two entries naming the same Secret (or ConfigMap) would be one volume twice */ -}}
     {{- $key := printf "%s/%s" $kind $ref.name }}
     {{- if hasKey $src $key }}

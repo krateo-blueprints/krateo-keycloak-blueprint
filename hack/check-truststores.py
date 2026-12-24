@@ -139,6 +139,12 @@ try:
     refused("source without a name", "name", "--set", f"{T}[0].name=x", "--set", f"{T}[0].secret.optional=true")
     refused("unknown key", "additional", *entry(0, "x", "secret", "s"), "--set", f"{T}[0].secret.key=ca.crt")
     refused("optional not a boolean", "boolean", *entry(0, "x", "secret", "s"), "--set-string", f"{T}[0].secret.optional=yes")
+    refused("Secret name over 45 characters", "at most 45 characters", *entry(0, "x", "secret", "s" * 46))
+    refused("ConfigMap name over 42 characters", "at most 42 characters", *entry(0, "x", "configMap", "c" * 43))
+    refused("Secret name with a dot", "no dot", *entry(0, "x", "secret", "my.ca"))
+    refused("ConfigMap name with a dot", "no dot", *entry(0, "x", "configMap", "my.ca"))
+    if stores(cur, *entry(0, "x", "secret", "s" * 45), *entry(1, "y", "configMap", "c" * 42)) is None:
+        errors.append("the longest allowed names (45, 42) were refused")
     refused("name too long", "maxLength", *entry(0, "x" * 64, "secret", "s"))
 
     # schema
