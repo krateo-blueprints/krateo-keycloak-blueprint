@@ -107,9 +107,9 @@ try:
     elif any("value" in g for g in got if g["name"] == "log-level"):
         errors.append("a secret entry also carries a value")
 
-    both = {"name": "log-level", "value": "debug", "secret": SEC}
+    both = {"name": "log-level", "value": "zz-typed-value", "secret": SEC}
     err = refused(cur, "both value and secret (entry 2)", [{"name": "a", "value": "b"}, both], "keycloak.additionalOptions, entry number 2: set value or secret, not both")
-    if "debug" in err or "my-options" in err:
+    if "zz-typed-value" in err or "my-options" in err:
         errors.append("the refusal repeats a typed value")
     err = refused(cur, "neither value nor secret (entry 1)", [{"name": "log-level"}], "keycloak.additionalOptions, entry number 1: set one of value or secret")
     refused(cur, "secret without key", [{"name": "log-level", "secret": {"name": "my-options"}}], "key")
