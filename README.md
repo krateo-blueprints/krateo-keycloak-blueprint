@@ -85,6 +85,25 @@ Set `hostname-strict=false` via `keycloak.additionalOptions` when in-cluster cal
 the config KOG) reach the server by its Service name. The full surface and invariants are in
 [docs/configuration.md](docs/configuration.md).
 
+## A private certificate authority for Keycloak (`keycloak.truststores`)
+
+For the connections Keycloak opens itself (a mail server, LDAP, an outside sign-in provider) with a certificate from your own authority.
+Keycloak keeps trusting the public authorities; an entry adds yours.
+
+```yaml
+keycloak:
+  truststores:
+    - name: mail-ca
+      secret:
+        name: mail-ca          # or: configMap: {name: ...}; exactly one of the two per entry
+```
+
+- **Create the ConfigMap or Secret before you name it here.** A source that is missing and not marked `optional: true` stops Keycloak from starting, also on a running installation: the pod is replaced, stays in `ContainerCreating`, and nothing answers until the source exists. Measured on one instance: with the entry switched on and the ConfigMap missing, Keycloak answered once in 120 s; 36 s after the ConfigMap was created it answered again, and was Ready 38 s after. The Keycloak object shows `HasErrors` naming the missing ConfigMap.
+- **Which keys are read:** every file in the source, whatever its key is called. The source is mounted as a folder; Keycloak reads PEM files and PKCS12 files (`.p12`, `.pfx`, `.pkcs12`, no password). Put only the authority's public certificate in it, never a private key. A file that is no certificate beside it (a ConfigMap with an extra text key) did not stop Keycloak from starting.
+- **A change restarts Keycloak.** Adding an entry replaced the pod after 3 s, and changing the content of a source replaced it too. With the certificate of a new authority put in, a server of that authority was trusted 51 s after the change, and the authority that had been taken out was no longer trusted.
+- **`optional: true`** lets Keycloak start while the source does not exist yet.
+- The chart refuses an entry with both sources or neither, a name or a source used twice, and a Secret name over 45 characters, a ConfigMap name over 42, or either with a dot (the pod's volume name is built from it).
+
 ## How big the database volume should be
 
 `db.cloudnativepg.storage.size` defaults to `1Gi`, which is a demo size. The volume holds the data **and** the write-ahead log (WAL, the

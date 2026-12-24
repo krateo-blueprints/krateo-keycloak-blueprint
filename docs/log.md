@@ -13,7 +13,7 @@ Curated history; release notes live in GitHub Releases.
 
 ## 2026-12-25 — 0.18.0: `keycloak.truststores`, a private certificate authority for Keycloak's outgoing connections
 
-**keycloak**: new `keycloak.truststores` (default `[]`: nothing rendered, the render is unchanged) renders the Keycloak CR's `spec.truststores`. Each entry names a ConfigMap or a Secret holding the public certificate of a private authority; Keycloak then trusts it for the connections it opens itself (a mail server, LDAP, an outside sign-in provider), in addition to the public authorities it trusts anyway. The chart refuses both sources, neither, a name used twice and one source named twice. A changed source restarts Keycloak; a missing one without `optional: true` holds up the start. Checked by `hack/check-truststores.py` (lint).
+**keycloak**: new `keycloak.truststores` (default `[]`: nothing rendered, the render is unchanged) renders the Keycloak CR's `spec.truststores`. Each entry names a ConfigMap or a Secret holding the public certificate of a private authority; Keycloak then trusts it for the connections it opens itself (a mail server, LDAP, an outside sign-in provider), in addition to the public authorities it trusts anyway. The chart refuses both sources, neither, a name used twice and one source named twice. A changed source restarts Keycloak; a missing one without `optional: true` stops Keycloak from starting, also on a running installation (measured: the pod is replaced and stays in ContainerCreating until the source exists). The refusal also covers a Secret name over 45 characters, a ConfigMap name over 42, or either with a dot. Checked by `hack/check-truststores.py` (lint).
 
 ## 2026-12-24 — 0.17.0: `keycloak.image` 26.8.3-0.3.0, Italian next to English
 
