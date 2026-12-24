@@ -80,6 +80,7 @@ headline knobs:
 | `keycloak.scheduling` | `{}` | where the Keycloak pods run (`priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`), passed to the CR as given; the operator's default is a soft spread over zones and nodes, your own topology spread constraints replace both of its defaults (see [configuration](docs/configuration.md)) |
 | `keycloak.update.{strategy,revision}` | `""`, `""` | how the operator applies a change to the running pods: `RecreateOnImageChange` (the operator's default: a new image tag stops all pods), `Auto` (rolling when the Keycloak version is the same or a newer patch of the same minor line), `Explicit` (rolling while `revision` is unchanged; `revision` required with it and refused otherwise); empty renders nothing (see [configuration](docs/configuration.md)) |
 | `keycloak.podDisruptionBudget.enabled` | `false` | a PodDisruptionBudget for the Keycloak pods (`maxUnavailable: 1`, `unhealthyPodEvictionPolicy: AlwaysAllow`, Kubernetes 1.27 or later); the operator creates none |
+| `keycloak.resources`, `db.cloudnativepg.resources` | `{}` (nothing rendered) | resource requests and limits of the Keycloak pod (`spec.resources` of the Keycloak custom resource) and of the database pod (`spec.resources` of the CloudNativePG Cluster). See [Resource requests](#resource-requests-for-keycloak-and-its-database) |
 | `keycloak.truststores` | `[]` | private certificate authorities Keycloak trusts for its own outgoing connections (mail, LDAP, outside providers), in addition to the public ones: entries `{name, configMap or secret: {name}}`; a changed source restarts Keycloak, a missing one without `optional: true` holds up the start |
 | `db.provider` | `cloudnativepg` | `cloudnativepg` (renders a CNPG `Cluster`) or `external` |
 | `db.cloudnativepg.instances` | `1` | Postgres replicas (`>=3` for HA) |
@@ -88,6 +89,54 @@ headline knobs:
 Set `hostname-strict=false` via `keycloak.additionalOptions` when in-cluster callers (like
 the config KOG) reach the server by its Service name. The full surface and invariants are in
 [docs/configuration.md](docs/configuration.md).
+
+## Resource requests for Keycloak and its database
+
+`keycloak.resources` and `db.cloudnativepg.resources` set requests and limits (`cpu`, `memory`); both are empty by default and the render is unchanged. Without a CPU request a pod gets the smallest CPU share there is: on a node whose CPUs are all in use it is served last. Keycloak's password check costs a lot of CPU, so a sign-in then takes seconds. The Keycloak pod has the operator's memory default (request 1700Mi, limit 2Gi) and no CPU request; the database pod has neither.
+
+Measured on a 4-CPU test machine (kind, one node, one Keycloak instance and one database instance on it, a busy pod using all CPUs next to them, 60 real sign-ins per round with the realm's default password hashing, one run per row, differences below about 0.3 s are noise). Seconds for a sign-in: half of them took at most / 95% took at most:
+
+| Keycloak CPU request | database request | 1 at a time | 5 at once | 20 at once |
+|---|---|---|---|---|
+| (idle node, none) | none | 0.09 / 0.10 | 0.19 / 0.25 | 0.70 / 1.11 |
+| none | none | 0.97 / 2.18 | 3.18 / 4.25 | 11.80 / 15.20 |
+| 100m | none | 0.36 / 0.62 | 1.09 / 1.64 | 3.52 / 4.82 |
+| 250m | none | 0.23 / 0.37 | 0.53 / 0.75 | 1.43 / 5.11 |
+| 500m | none | 0.17 / 0.36 | 0.40 / 0.59 | 1.49 / 5.41 |
+| 500m | 100m | 0.11 / 0.15 | 0.31 / 0.47 | 1.04 / 1.57 |
+| 500m | 250m | 0.10 / 0.13 | 0.29 / 0.38 | 1.15 / 1.79 |
+| 400m | 100m | 0.16 / 0.21 | 0.41 / 0.53 | 1.44 / 2.10 |
+| 350m | 150m | 0.16 / 0.22 | 0.47 / 0.62 | 1.48 / 2.35 |
+| 250m | 250m | 0.18 / 0.30 | 0.57 / 0.73 | 1.79 / 2.30 |
+| 750m | 250m | 0.13 / 0.16 | 0.31 / 0.42 | 0.96 / 1.54 |
+| 500m | 250m | 0.14 / 0.22 | 0.37 / 0.49 | 1.23 / 1.98 |
+
+Every sign-in in every row succeeded and no pod restarted after its first start. The CPU request took effect (the container's `cpu.weight` grew with it).
+
+- **Give the database a CPU request too.** With 500m for Keycloak the 95th percentile at 20 sign-ins at once fell from 5.4 s to 1.6 s with 100m for the database.
+- **A start, with about 500m for both together:** Keycloak `requests.cpu: 400m`, database `requests.cpu: 100m`. **With about 1000m for both:** 750m and 250m.
+- **Database memory request:** the database pod used 115 to 173 MiB at rest and at most 209 MiB at 20 sign-ins at once (the pod's memory including the file cache). A request of `512Mi` is about 2.4 times that peak. A memory limit for the database is not recommended: an out-of-memory kill of the only database pod is worse than no limit.
+- **Setting only `requests.cpu` for Keycloak keeps the operator's memory request and limit** (measured at the pod: 1700Mi and 2Gi).
+- **No CPU limit.** A limit throttles a pod even on a node with free CPU. Set requests only.
+
+Example for a node with about 500m to spare:
+
+```yaml
+keycloak:
+  resources:
+    requests:
+      cpu: 400m
+db:
+  cloudnativepg:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+```
+
+**A change restarts the pods.** Measured with one instance each and a real sign-in every second: changing the Keycloak resources alone (the pod is replaced) left sign-in unavailable for about 9 seconds; changing the database resources alone (CloudNativePG replaces the pod) made the password check fail for about 8 seconds while the sign-in page itself kept answering, and Keycloak reconnected without a restart; changing both in the same upgrade took about 9 seconds, not the sum. Sessions survived all three (a refresh token issued before the change still worked afterwards). With two Keycloak instances the Keycloak part is a rolling update. Set both keys together, in an upgrade that restarts the pods anyway.
+
+Not measured: whether `db.cloudnativepg.resources` reaches the backup plugin's sidecar (the Cluster's `spec.resources` is for the database container; the sidecar is configured in the `ObjectStore`, which this chart does not expose for resources).
 
 ## A private certificate authority for Keycloak (`keycloak.truststores`)
 
