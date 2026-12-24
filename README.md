@@ -286,6 +286,14 @@ side of it: after an uninstall the kept objects remain, and installing again und
 adopted first. Do not `kubectl delete` the main Cluster while the chart still renders it: the next upgrade recreates it
 empty.
 
+**After a Composition is deleted.** Deleting the Composition removes Keycloak and the objects this chart made for it, but not the
+database: the `Cluster`, its volume (PVC and PV), its pod, and the Secrets, Services, ServiceAccount, Role, RoleBinding and
+PodDisruptionBudget that CloudNativePG made for it stay on purpose. On a kind test cluster, 19 objects were left (the kept
+`Cluster` and what belongs to it, plus the cluster IPs of its three Services), and nothing else. To remove the database too, delete
+the `Cluster` yourself (`kubectl delete cluster.postgresql.cnpg.io <clusterName> -n <namespace>`): this deletes its volume and the
+data is gone for good, so check that a backup exists and can be restored first. To create the Composition again under the same
+names, adopt or remove the kept objects first.
+
 ### Backups on demand, and enabling on an existing cluster
 
 `db.cloudnativepg.backup.objectStore.onDemandBackups` is a list of names. Each entry renders a CloudNativePG `Backup`
