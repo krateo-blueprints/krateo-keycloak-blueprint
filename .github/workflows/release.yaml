@@ -99,6 +99,8 @@ jobs:
       contents: read
     steps:
       - uses: azure/setup-helm@v5
+        with:
+          version: v4.3.3 # fixed: without a version the action looks up the newest and falls back to an old one when the lookup fails
       - uses: actions/download-artifact@v8
         with:
           name: release-oci-charts

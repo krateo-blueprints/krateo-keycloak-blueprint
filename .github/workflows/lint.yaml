@@ -45,6 +45,8 @@ jobs:
 
       - name: Install Helm
         uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3 # fixed: without a version the action looks up the newest and falls back to an old one when the lookup fails
 
       - name: Stamp the CHART_VERSION placeholder for CI
         run: |
