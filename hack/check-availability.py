@@ -156,9 +156,42 @@ try:
     refused(cur, "an unknown strategy", "Recreate", "--set", f"{U}.strategy=Rolling")
     refused(cur, "an unknown update key", "additional", "--set", f"{U}.scheduling.x=1")
 
+    # ---- podDisruptionBudget
+    P = "keycloak.podDisruptionBudget"
+    if kind_of(default, "PodDisruptionBudget"):
+        errors.append("default render has a PodDisruptionBudget")
+    absent = strip_key(CHART, "absent-pdb", "podDisruptionBudget")
+    rc, gone, err = helm(absent)
+    if rc or gone != default:
+        errors.append(f"podDisruptionBudget key absent differs from the default render ({err.strip()[:200]})")
+    rc, off, _ = helm(cur, "--set", f"{P}.enabled=false")
+    if rc or off != default:
+        errors.append("podDisruptionBudget.enabled=false differs from the default render")
+    for n, extra in (("one instance", []), ("two instances", ["--set", "keycloak.instances=2"]), ("a renamed Keycloak", ["--set", "keycloak.name=kc2"])):
+        rc, out, err = helm(cur, "--set", f"{P}.enabled=true", *extra)
+        pdbs = kind_of(out, "PodDisruptionBudget") if not rc else []
+        if rc or len(pdbs) != 1:
+            errors.append(f"PodDisruptionBudget not rendered for {n}: {err.strip()[:200]}")
+            continue
+        name = "kc2" if "keycloak.name=kc2" in extra else "keycloak"
+        spec = pdbs[0]["spec"]
+        want = {"app": "keycloak", "app.kubernetes.io/managed-by": "keycloak-operator", "app.kubernetes.io/instance": name, "app.kubernetes.io/component": "server"}
+        if spec.get("maxUnavailable") != 1 or "minAvailable" in spec:
+            errors.append(f"PodDisruptionBudget for {n}: want maxUnavailable 1 and no minAvailable, got {spec}")
+        if spec.get("unhealthyPodEvictionPolicy") != "AlwaysAllow":
+            errors.append(f"PodDisruptionBudget for {n}: unhealthyPodEvictionPolicy is not AlwaysAllow")
+        if spec.get("selector", {}).get("matchLabels") != want:
+            errors.append(f"PodDisruptionBudget for {n}: selector {spec.get('selector')} != {want}")
+        if pdbs[0]["apiVersion"] != "policy/v1":
+            errors.append("PodDisruptionBudget is not policy/v1")
+        if out == default:
+            errors.append("positive control: the PodDisruptionBudget render equals the default render")
+    refused(cur, "unknown podDisruptionBudget key", "additional", "--set", f"{P}.minAvailable=1")
+    refused(cur, "non-boolean enabled", "boolean", "--set-string", f"{P}.enabled=yes")
+
     # ---- schema
     schema = json.loads((CHART / "values.schema.json").read_text())["properties"]["keycloak"]["properties"]
-    for key in ("scheduling", "update"):
+    for key in ("scheduling", "update", "podDisruptionBudget"):
         node = schema[key]
         bad = sorted({k for k, _ in nodes(node) if k in ("if", "then", "else", "anyOf", "oneOf", "allOf", "not")})
         if bad:

@@ -143,6 +143,14 @@ keycloak:
     strategy: ""
     revision: ""
 
+  # A PodDisruptionBudget for the Keycloak pods (the operator creates none): at most ONE pod may be taken down by a voluntary
+  # disruption such as a node drain, so with two instances a drain waits for the first pod to come back before it takes the next.
+  # maxUnavailable is 1 (not minAvailable: 1), so one instance does not block a drain; unhealthyPodEvictionPolicy is AlwaysAllow
+  # (Kubernetes 1.27 and later), so a pod that never became Ready does not block one. It does not stop a drain from taking BOTH
+  # pods if they are on the same node and the node goes away: use keycloak.scheduling to put them on different machines.
+  podDisruptionBudget:
+    enabled: false
+
   # Extra Keycloak options rendered into spec.additionalOptions.
   additionalOptions: []
   #  - name: metrics-enabled

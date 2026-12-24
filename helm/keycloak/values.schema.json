@@ -366,6 +366,14 @@
             "revision": { "type": "string", "maxLength": 253 }
           }
         },
+        "podDisruptionBudget": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A PodDisruptionBudget for the Keycloak pods: maxUnavailable 1, unhealthyPodEvictionPolicy AlwaysAllow (Kubernetes 1.27 and later). Off by default.",
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
         "scheduling": {
           "type": "object",
           "additionalProperties": false,
