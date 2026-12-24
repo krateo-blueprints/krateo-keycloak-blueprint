@@ -336,7 +336,7 @@ try:
     # the schema refuses first; --skip-schema-validation reaches the template's own checks
     SK = "--skip-schema-validation"
     expect_fail(chart, "onDemandBackups: duplicate (schema)", "are equal", *S3, "--set", P + "onDemandBackups={x,x}")
-    expect_fail(chart, "onDemandBackups: duplicate (template)", "lists \"x\" twice", *S3, "--set", P + "onDemandBackups={x,x}", SK)
+    expect_fail(chart, "onDemandBackups: duplicate (template)", "lists a name twice", *S3, "--set", P + "onDemandBackups={x,x}", SK)
     expect_fail(chart, "onDemandBackups: not a DNS label (schema)", "does not match pattern", *S3, "--set", P + "onDemandBackups={Bad_Name}")
     expect_fail(chart, "onDemandBackups: not a DNS label (template)", "is not a DNS label", *S3, "--set", P + "onDemandBackups={Bad_Name}", SK)
     expect_fail(chart, "onDemandBackups: empty name (template)", "is not a DNS label", *S3, "--set", P + "onDemandBackups={\"\"}", SK)

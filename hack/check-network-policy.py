@@ -5,7 +5,7 @@
   off      the default ({}), an absent key and empty lists render no spec.networkPolicy at all (the operator's policy, open to every source, stays).
   render   http, https and management lists reach spec.networkPolicy exactly as given (selectors, ipBlock with except, matchExpressions);
            a list left empty is not rendered (an empty list means every source).
-  refusal  an empty peer {} and an ipBlock together with a selector fail the render naming the key and index (template, schema skipped);
+  refusal  an empty peer {} and an ipBlock together with a selector fail the render naming the key and the entry number (template, schema skipped);
            the schema refuses an empty peer, an unknown field in a peer or in networkPolicy, a bad operator, an over-long string, a peer that is not an object.
   schema   the node uses no if/then/else/anyOf/oneOf/allOf/not.
 Usage: hack/check-network-policy.py   (from the repo root; needs helm and pyyaml)
@@ -78,11 +78,11 @@ try:
         if k2 != k0:
             errors.append("render: the Keycloak CR differs from the default one in more than spec.networkPolicy")
     # refusals by the template (schema skipped), naming the key
-    refused(chart, "empty peer", f"{NP}.http[1] is an empty peer", {"keycloak": {"networkPolicy": {"http": [GW, {}]}}}, schema=False)
-    refused(chart, "empty peer on management", f"{NP}.management[0] is an empty peer", {"keycloak": {"networkPolicy": {"management": [{}]}}}, schema=False)
-    refused(chart, "ipBlock with a selector", f"{NP}.https[0] combines ipBlock with a selector",
+    refused(chart, "empty peer", f"{NP}.http, entry number 2 is an empty peer", {"keycloak": {"networkPolicy": {"http": [GW, {}]}}}, schema=False)
+    refused(chart, "empty peer on management", f"{NP}.management, entry number 1 is an empty peer", {"keycloak": {"networkPolicy": {"management": [{}]}}}, schema=False)
+    refused(chart, "ipBlock with a selector", f"{NP}.https, entry number 1 combines ipBlock with a selector",
             {"keycloak": {"networkPolicy": {"https": [{**IPB, "podSelector": {"matchLabels": {"a": "b"}}}]}}}, schema=False)
-    refused(chart, "ipBlock with a namespace selector", f"{NP}.http[0] combines ipBlock with a selector",
+    refused(chart, "ipBlock with a namespace selector", f"{NP}.http, entry number 1 combines ipBlock with a selector",
             {"keycloak": {"networkPolicy": {"http": [{**IPB, "namespaceSelector": {}}]}}}, schema=False)
     refused(chart, "peer not an object", f"{NP}.http[0] must be a NetworkPolicy peer", {"keycloak": {"networkPolicy": {"http": ["x"]}}}, schema=False)
     # refusals by the schema

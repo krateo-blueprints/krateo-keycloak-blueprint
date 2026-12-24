@@ -24,20 +24,21 @@ JSON, field msg; the pods are the Cluster's instance pods; the collector must sh
 {{- if and (eq .Values.db.provider "cloudnativepg") $os.enabled $al.enabled }}
 {{- $cluster := .Values.db.cloudnativepg.clusterName }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $cluster) }}
-{{- fail (printf "db.cloudnativepg.backup.objectStore.alerts: clusterName %q is not a DNS label, so it cannot be put into the alert's SQL" $cluster) }}
+{{- fail "db.cloudnativepg.backup.objectStore.alerts: db.cloudnativepg.clusterName is not a DNS label, so it cannot be put into the alert's SQL" }}
 {{- end }}
 {{- $ints := list "1m" "5m" "15m" "30m" "1h" "6h" "12h" "1d" }}
 {{- $interval := $al.interval | default "15m" }}
 {{- $window := $al.absenceWindow | default "15m" }}
-{{- range $k, $v := dict "interval" $interval "absenceWindow" $window }}
-{{- if not (has $v $ints) }}
-{{- fail (printf "db.cloudnativepg.backup.objectStore.alerts.%s %q must be one of %s (the Alert CRD's intervals)" $k $v (join ", " $ints)) }}
+{{- $given := dict "interval" $interval "absenceWindow" $window }}
+{{- range $k := list "absenceWindow" "interval" }}
+{{- if not (has (get $given $k) $ints) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.alerts.%s must be one of %s (the Alert CRD's intervals)" $k (join ", " $ints)) }}
 {{- end }}
 {{- end }}
 {{- /* archive_timeout is 5min in CloudNativePG (pkg/postgres/configuration.go, GlobalDefaultSettings): a window of 5m or less can
        be empty on a healthy, busy database. */ -}}
 {{- if has $window (list "1m" "5m") }}
-{{- fail (printf "db.cloudnativepg.backup.objectStore.alerts.absenceWindow %q must exceed CloudNativePG's archive_timeout (5min), or a healthy Cluster fires the alert; use 15m or longer" $window) }}
+{{- fail "db.cloudnativepg.backup.objectStore.alerts.absenceWindow must exceed CloudNativePG's archive_timeout (5min), or a healthy Cluster fires the alert; use 15m or longer" }}
 {{- end }}
 {{- /* not `default`: 0 is empty to it, and 0 must be refused, not turned into 3 */ -}}
 {{- $threshold := 6 }}
