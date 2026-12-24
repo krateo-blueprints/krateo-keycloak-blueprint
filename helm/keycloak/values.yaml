@@ -95,6 +95,40 @@ keycloak:
   #             kubernetes.io/metadata.name: example-monitoring
   networkPolicy: {}
 
+  # Where the Keycloak pods run (spec.scheduling of the Keycloak CR), passed through as given: priorityClassName, affinity,
+  # tolerations, topologySpreadConstraints. Default {}: nothing is rendered and the operator's defaults stay.
+  # The operator's default (Keycloak operator 26.8.3, KeycloakDeploymentDependentResource.handleScheduling): when the pod has
+  # no topologySpreadConstraints of its own it adds TWO soft ones, per zone (topology.kubernetes.io/zone) and per node
+  # (kubernetes.io/hostname), maxSkew 1, whenUnsatisfiable ScheduleAnyway. Soft means the scheduler may still put two pods on
+  # one node. Your own topologySpreadConstraints REPLACE BOTH defaults; affinity alone leaves them in place.
+  # The pod labels to select on (each pod carries all four; app.kubernetes.io/instance is keycloak.name):
+  #   app: keycloak, app.kubernetes.io/managed-by: keycloak-operator, app.kubernetes.io/instance: <keycloak.name>,
+  #   app.kubernetes.io/component: server.
+  # Example, "pods on different machines, required", keeping the zone spread soft:
+  #   scheduling:
+  #     topologySpreadConstraints:
+  #       - maxSkew: 1
+  #         topologyKey: kubernetes.io/hostname
+  #         whenUnsatisfiable: DoNotSchedule
+  #         labelSelector:
+  #           matchLabels:
+  #             app: keycloak
+  #             app.kubernetes.io/managed-by: keycloak-operator
+  #             app.kubernetes.io/instance: keycloak
+  #             app.kubernetes.io/component: server
+  #       - maxSkew: 1
+  #         topologyKey: topology.kubernetes.io/zone
+  #         whenUnsatisfiable: ScheduleAnyway
+  #         labelSelector:
+  #           matchLabels:
+  #             app: keycloak
+  #             app.kubernetes.io/managed-by: keycloak-operator
+  #             app.kubernetes.io/instance: keycloak
+  #             app.kubernetes.io/component: server
+  # With fewer machines than instances a required rule leaves a pod Pending, and so does a rolling update when there is no room.
+  # The update Job of the Auto update strategy inherits this scheduling.
+  scheduling: {}
+
   # Extra Keycloak options rendered into spec.additionalOptions.
   additionalOptions: []
   #  - name: metrics-enabled

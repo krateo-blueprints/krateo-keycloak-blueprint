@@ -37,6 +37,7 @@ double as the CR field reference.
 | `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`spec.proxy.headers`): `""` (none), `forwarded` or `xforwarded`. Whatever the mode, Keycloak believes those headers from any client that can open a connection to it; narrow who can with `keycloak.networkPolicy`. |
 | `keycloak.networkPolicy.{http,https,management}` | `{}` (nothing rendered) | who may connect to the Keycloak pods, passed as they are to `spec.networkPolicy` of the Keycloak CR (the operator's own NetworkPolicy). Each key is a list of standard Kubernetes NetworkPolicyPeer (`podSelector` and/or `namespaceSelector`, or an `ipBlock`), ports `http` 8080, `https` 8443, `management` 9000. See below. |
 | `keycloak.additionalOptions` | `[]` | extra Keycloak options rendered into `spec.additionalOptions` as `{name, value}` pairs — e.g. `{name: hostname-strict, value: "false"}` or `{name: metrics-enabled, value: "true"}`. For the Krateo image the chart always adds `{name: metrics-enabled, value: "true"}` (optimized or not) unless you set a `metrics-enabled` entry yourself, which is kept as is: the image is built with it, and the operator creates the ServiceMonitor from the CR's options, not the image. |
+| `keycloak.scheduling` | `{}` (nothing rendered) | `spec.scheduling`, passed through: `priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`. See [Scheduling](#scheduling-keycloakscheduling). |
 | `keycloak.truststores` | `[]` (nothing rendered) | private certificate authorities for the connections Keycloak makes itself (a mail server, LDAP, an outside sign-in provider), in addition to the public ones it trusts anyway; rendered into `spec.truststores`. Entries `{name, configMap: {name, optional}}` or `{name, secret: {name, optional}}`, exactly one of the two. See below. |
 
 ### A private certificate authority (`keycloak.truststores`)
@@ -244,3 +245,41 @@ warning when the Secret still holds it. Change the admin password in the console
 - **`db.provider` picks exactly one backing store.** `cloudnativepg` renders the
   `Cluster` and ignores `db.host`/`db.secret`; `external` uses `db.host`/`db.secret` and
   renders no `Cluster`.
+
+### Scheduling (`keycloak.scheduling`)
+
+`keycloak.scheduling` is passed to `spec.scheduling` of the Keycloak custom resource as given (default `{}`: nothing is rendered). Its keys are the four of the operator: `priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`; below them the content is a standard Kubernetes one and the operator's custom resource validates it.
+
+What the operator does by itself (Keycloak operator 26.8.3, `KeycloakDeploymentDependentResource.handleScheduling`, and its documentation, `docs/guides/operator/advanced-configuration.adoc`): when the pods have no `topologySpreadConstraints`, it adds two soft ones, one per zone (`topology.kubernetes.io/zone`) and one per node (`kubernetes.io/hostname`), `maxSkew: 1`, `whenUnsatisfiable: ScheduleAnyway`. It sets no affinity. **Soft means the scheduler may still put two pods on one node**, for example on a cluster with one node or when one node has all the room. Your own `topologySpreadConstraints` **replace both defaults**; `affinity` on its own leaves them in place.
+
+The pods carry four labels to select on: `app: keycloak`, `app.kubernetes.io/managed-by: keycloak-operator`, `app.kubernetes.io/instance: <keycloak.name>` and `app.kubernetes.io/component: server`.
+
+Pods on different machines, required, with the zone spread kept soft:
+
+```yaml
+keycloak:
+  instances: 2
+  scheduling:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app: keycloak
+            app.kubernetes.io/managed-by: keycloak-operator
+            app.kubernetes.io/instance: keycloak
+            app.kubernetes.io/component: server
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: keycloak
+            app.kubernetes.io/managed-by: keycloak-operator
+            app.kubernetes.io/instance: keycloak
+            app.kubernetes.io/component: server
+```
+
+With fewer machines than instances, a required rule leaves a pod `Pending`, and so does a rolling update when there is no room for the replacement pod. The update Job of the `Auto` update strategy (see below) inherits this scheduling.
+

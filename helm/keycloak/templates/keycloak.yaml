@@ -164,3 +164,7 @@ spec:
         {{- end }}
     {{- end }}
   {{- end }}
+  {{- with .Values.keycloak.scheduling }}
+  scheduling:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}

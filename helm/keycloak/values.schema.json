@@ -356,6 +356,17 @@
               "secret": { "type": "object", "additionalProperties": false, "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 253 }, "optional": { "type": "boolean" } } }
             }
           }
+        },
+        "scheduling": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Where the Keycloak pods run (spec.scheduling of the Keycloak CR), passed through as given. Default {}: nothing rendered and the operator's soft spread over zones and nodes stays; your own topologySpreadConstraints replace both of its defaults.",
+          "properties": {
+            "priorityClassName": { "type": "string", "maxLength": 253 },
+            "affinity": { "type": "object" },
+            "tolerations": { "type": "array", "maxItems": 64, "items": { "type": "object" } },
+            "topologySpreadConstraints": { "type": "array", "maxItems": 16, "items": { "type": "object" } }
+          }
         }
       }
     },

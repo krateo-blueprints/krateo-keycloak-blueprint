@@ -148,6 +148,13 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-single-instance.py
 
+      # keycloak.scheduling / keycloak.update / keycloak.podDisruptionBudget: off renders nothing and equals origin/main; on reaches the CR; refusals.
+      - name: Gate the availability keys (hack/check-availability.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-availability.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail
