@@ -130,7 +130,7 @@ spec:
     {{- $tn = add1 $tn }}
     {{- $n := toString (.name | default "") }}
     {{- if not $n }}
-    {{- fail "keycloak.truststores: every entry needs a name" }}
+    {{- fail (printf "keycloak.truststores, entry number %d: every entry needs a name" $tn) }}
     {{- end }}
     {{- if hasKey $seen $n }}
     {{- fail (printf "keycloak.truststores, entry number %d: the name is used twice" $tn) }}

@@ -58,7 +58,7 @@ upgrade with --reuse-values from a release without the keys renders nothing.
 {{- end }}
 {{- end }}
 {{- if not $img }}
-{{- fail "db.cloudnativepg.recovery.imageName is required when recovery.enabled: a physical restore cannot cross a PostgreSQL major version, and the operator's default image for NEW clusters (CloudNativePG 1.31: PostgreSQL 19) may be newer than the source's. Set it to the source Cluster's image: kubectl get cluster NAME -o jsonpath='{.status.image}' (the Cluster named by db.cloudnativepg.clusterName)" }}
+{{- fail "db.cloudnativepg.recovery.imageName is required when recovery.enabled: a physical restore cannot cross a PostgreSQL major version, and the operator's default image for NEW clusters (CloudNativePG 1.31: PostgreSQL 19) may be newer than the source's. Set it to the source Cluster's image, which you read from the Cluster named by db.cloudnativepg.clusterName: kubectl get cluster NAME -o jsonpath='{.status.image}'" }}
 {{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
