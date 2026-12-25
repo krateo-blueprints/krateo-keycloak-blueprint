@@ -27,7 +27,7 @@ Curated history; release notes live in GitHub Releases.
 
 **keycloak**: new `keycloak.resources` and `db.cloudnativepg.resources` (default `{}`: nothing rendered, the render is unchanged) set resource requests and limits for Keycloak and its database. Without a CPU request a pod is served last on a node whose CPUs are all in use; the README has measured sign-in times and a recommendation. A change replaces the pods: set both keys together with an upgrade that restarts them anyway.
 
-**keycloak-operator**: a second installation in the same cluster is refused, with a message that names the first one (`templates/once.yaml`). The cluster roles have fixed names, so two installations would share them. The installation that owns them installs, upgrades and rolls back as before; the check reads one ClusterRole and renders nothing.
+**keycloak-operator**: a second installation in the same cluster is refused, with a message that says where to find the first one (`templates/once.yaml`). The cluster roles have fixed names, so two installations would share them. The installation that owns them installs, upgrades and rolls back as before; the check reads one ClusterRole and renders nothing.
 
 ## 2026-12-24 — 0.18.1: a README in the `keycloak-operator` package
 

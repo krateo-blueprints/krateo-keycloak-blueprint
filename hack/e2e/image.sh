@@ -81,9 +81,11 @@ first_ids > "$WK/op-first.txt"
 [ "$(wc -l < "$WK/op-first.txt")" -ge 6 ] && pass "control: the first installation's cluster objects are listed ($(wc -l < "$WK/op-first.txt"))" || fail "control: only $(wc -l < "$WK/op-first.txt") cluster objects listed"
 if hm install second-operator "$WK/operator" -n second-operator --create-namespace --take-ownership > "$WK/op2.log" 2>&1; then
   fail "the second installation was accepted"
-elif grep -q 'already installed in this cluster (namespace/release: keycloak-system/keycloak-operator)' "$WK/op2.log"; then
-  pass "the second installation is refused and the message names the first"
+elif grep -qF 'The Keycloak operator is already installed in this cluster. One is enough for the whole cluster: use that one and delete this installation. Your platform team can see where it is in the annotations of the ClusterRole keycloak-operator-clusterrole.' "$WK/op2.log"; then
+  pass "the second installation is refused and the message says where to look"
 else fail "the second installation failed with another message"; tail -5 "$WK/op2.log"; fi
+where=$(kc get clusterrole keycloak-operator-clusterrole -o json | jq -r '.metadata.annotations|"\(."meta.helm.sh/release-namespace")/\(."meta.helm.sh/release-name")"')
+[ "$where" = keycloak-system/keycloak-operator ] && pass "the annotations of that ClusterRole name the first installation" || fail "the annotations of that ClusterRole say: $where"
 first_ids > "$WK/op-after.txt"
 cmp -s "$WK/op-first.txt" "$WK/op-after.txt" && pass "the first installation's cluster objects are unchanged" || { fail "the first installation's cluster objects changed"; diff "$WK/op-first.txt" "$WK/op-after.txt"; }
 hm upgrade keycloak-operator "$WK/operator" -n keycloak-system --reset-then-reuse-values > "$WK/op3.log" 2>&1 \
