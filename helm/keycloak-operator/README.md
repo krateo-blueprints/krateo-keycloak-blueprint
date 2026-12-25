@@ -23,6 +23,8 @@ renders. The operator's version is this chart's `appVersion`.
   is refused as well (`unknown/unknown`): remove it first.
 - A small or busy node can need more time for the first start: raise `startupProbe.failureThreshold` (for example to 30, about five
   minutes).
+- The operator asks for 300m CPU. An upgrade runs the old and the new pod side by side for a moment, so the node needs that much free
+  twice; without it the upgrade waits.
 
 ## Values
 
