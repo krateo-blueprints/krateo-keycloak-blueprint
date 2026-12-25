@@ -260,6 +260,6 @@ Input: dict "c" (.Values.db.cloudnativepg).
 {{- define "keycloak.checkCertificateInstances" -}}
 {{- $n := int (.Values.keycloak.instances | default 1) -}}
 {{- if and (lt $n 2) (not (dig "http" "certificate" "allowSingleInstance" false .Values.keycloak)) -}}
-{{- fail (printf "keycloak.http.certificate.enabled with keycloak.instances=%d: every renewal of the certificate restarts Keycloak, and with one instance sign-in is unavailable for the length of the restart and a sign-in in progress has to start over. Set keycloak.instances: 2 (the restart is then rolling), or keycloak.http.certificate.allowSingleInstance: true to accept the gap" $n) -}}
+{{- fail "keycloak.http.certificate.enabled needs keycloak.instances of 2 or more (it is below 2 here; unset or 0 counts as 1): every renewal of the certificate restarts Keycloak, and with one instance sign-in is unavailable for the length of the restart and a sign-in in progress has to start over. Set keycloak.instances: 2 (the restart is then rolling), or keycloak.http.certificate.allowSingleInstance: true to accept the gap" -}}
 {{- end -}}
 {{- end -}}

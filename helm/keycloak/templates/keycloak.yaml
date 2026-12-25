@@ -189,7 +189,7 @@ spec:
   {{- fail "keycloak.update.revision is required when keycloak.update.strategy is Explicit (the operator's custom resource is refused without it)" }}
   {{- end }}
   {{- if and $revision (ne $strategy "Explicit") }}
-  {{- fail (printf "keycloak.update.revision is set but keycloak.update.strategy is %q: only the Explicit strategy reads the revision, so it would silently do nothing. Set keycloak.update.strategy: Explicit, or remove the revision" $strategy) }}
+  {{- fail "keycloak.update.revision is set but keycloak.update.strategy is not Explicit (it is unset or another value): only the Explicit strategy reads the revision, so it would silently do nothing. Set keycloak.update.strategy: Explicit, or remove the revision" }}
   {{- end }}
   {{- if $strategy }}
   update:
