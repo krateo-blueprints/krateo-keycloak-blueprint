@@ -17,18 +17,20 @@ Credentials are Secret references ({name, key}) only. Exactly one kind (s3 or go
 {{- fail "db.cloudnativepg.backup.objectStore.onDemandBackups needs db.cloudnativepg.backup.objectStore.enabled (a Backup of method plugin needs the object store)" }}
 {{- end }}
 {{- $odbSeen := dict }}
+{{- $bn := 0 }}
 {{- range $odb }}
+{{- $bn = add1 $bn }}
 {{- if not (kindIs "string" .) }}
-{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entries must be strings, got %v" .) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entries must be strings: entry number %d is not" $bn) }}
 {{- end }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .) }}
-{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entry %q is not a DNS label (lower-case letters, digits and '-', starting and ending with a letter or digit)" .) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entry number %d is not a DNS label (lower-case letters, digits and '-', starting and ending with a letter or digit)" $bn) }}
 {{- end }}
 {{- if gt (len (printf "%s-%s" $.Values.db.cloudnativepg.clusterName .)) 63 }}
-{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entry %q: the Backup name %s-%s is longer than 63 characters" . $.Values.db.cloudnativepg.clusterName .) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups entry number %d: the Backup name (db.cloudnativepg.clusterName, a dash, then the entry) is longer than 63 characters" $bn) }}
 {{- end }}
 {{- if hasKey $odbSeen . }}
-{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups lists %q twice" .) }}
+{{- fail (printf "db.cloudnativepg.backup.objectStore.onDemandBackups lists a name twice: entry number %d repeats an earlier one" $bn) }}
 {{- end }}
 {{- $_ := set $odbSeen . true }}
 {{- end }}
