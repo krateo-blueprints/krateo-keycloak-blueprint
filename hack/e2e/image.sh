@@ -75,6 +75,21 @@ hm install keycloak-operator "$WK/operator" -n keycloak-system --create-namespac
 kc -n keycloak-system rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "keycloak operator Ready" \
   || { fail "operator not Ready"; kc -n keycloak-system get pods; exit 1; }
 
+step "a second installation of the operator chart is refused, the first is untouched"
+first_ids() { kc get clusterrole,clusterrolebinding,crd -o json | jq -r '.items[]|select(.metadata.annotations["meta.helm.sh/release-name"]=="keycloak-operator")|[.kind,.metadata.name,.metadata.uid,.metadata.resourceVersion,.metadata.annotations["meta.helm.sh/release-namespace"]]|@tsv' | sort; }
+first_ids > "$WK/op-first.txt"
+[ "$(wc -l < "$WK/op-first.txt")" -ge 6 ] && pass "control: the first installation's cluster objects are listed ($(wc -l < "$WK/op-first.txt"))" || fail "control: only $(wc -l < "$WK/op-first.txt") cluster objects listed"
+if hm install second-operator "$WK/operator" -n second-operator --create-namespace --take-ownership > "$WK/op2.log" 2>&1; then
+  fail "the second installation was accepted"
+elif grep -q 'already installed in this cluster (namespace/release: keycloak-system/keycloak-operator)' "$WK/op2.log"; then
+  pass "the second installation is refused and the message names the first"
+else fail "the second installation failed with another message"; tail -5 "$WK/op2.log"; fi
+first_ids > "$WK/op-after.txt"
+cmp -s "$WK/op-first.txt" "$WK/op-after.txt" && pass "the first installation's cluster objects are unchanged" || { fail "the first installation's cluster objects changed"; diff "$WK/op-first.txt" "$WK/op-after.txt"; }
+hm upgrade keycloak-operator "$WK/operator" -n keycloak-system --reset-then-reuse-values > "$WK/op3.log" 2>&1 \
+  && pass "the first installation can still be upgraded" || { fail "upgrade of the first installation"; tail -5 "$WK/op3.log"; }
+kc -n keycloak-system rollout status deploy/keycloak-operator --timeout=600s >/dev/null && pass "keycloak operator Ready after the upgrade" || fail "operator not Ready after the upgrade"
+
 # arm <namespace> <relative path or ""> <expected startOptimized> <helm --set args...>
 arm() {
   local ns=$1 rp=$2 want=$3; shift 3

@@ -1,0 +1,12 @@
+{{- /*
+One operator per cluster. Krateo takes over objects that already exist, so without this check a second installation would silently take
+the first one's. The ClusterRole has a fixed name: if it exists and belongs to another installation, stop. `helm template` sees no cluster: no check.
+*/ -}}
+{{- $found := lookup "rbac.authorization.k8s.io/v1" "ClusterRole" "" "keycloak-operator-clusterrole" }}
+{{- if $found }}
+{{- $a := $found.metadata.annotations | default dict }}
+{{- $owner := printf "%s/%s" (index $a "meta.helm.sh/release-namespace" | default "unknown") (index $a "meta.helm.sh/release-name" | default "unknown") }}
+{{- if ne $owner (printf "%s/%s" .Release.Namespace .Release.Name) }}
+{{- fail (printf "The Keycloak operator is already installed in this cluster (namespace/release: %s). One is enough for the whole cluster: use that one and delete this installation." $owner) }}
+{{- end }}
+{{- end }}
