@@ -21,7 +21,7 @@ double as the CR field reference.
 | `keycloak.name` | `keycloak` | name of the rendered `Keycloak` operator CR. |
 | `keycloak.instances` | `1` | server replicas (`spec.instances`). Schema-checked `minimum: 1`; optional (defaulted), so a Composition CR may omit it. |
 | `keycloak.hostname` | `https://keycloak.example.com` | the external base URL users and the OIDC clients reach (`spec.hostname.hostname`). **A full `https://` URL** — Keycloak builds the token issuer from it, so the scheme never depends on proxy headers. Schema-checked (`^https://`); optional (defaulted), so a Composition CR may omit it. |
-| `keycloak.image` | `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.0@sha256:9b0923d3...` | the Krateo Keycloak image, pinned by digest: the official Keycloak 26.8.3 plus the `krateo` login, email and account theme, pre-built with `kc.sh build` (`db=postgres`, `health-enabled=true`, `metrics-enabled=true`) for the **root path** ([krateo-keycloak-theme](https://github.com/krateo-blueprints/krateo-keycloak-theme), `docs/image.md`). An override must be built with the same build options (the operator starts a custom image `--optimized` and ignores build-time options in the custom resource), or set `keycloak.startOptimized: false`. Empty uses the operator's own Keycloak image (a full start). |
+| `keycloak.image` | `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.1@sha256:b56304df...` | the Krateo Keycloak image, pinned by digest: the official Keycloak 26.8.3 plus the `krateo` login, email and account theme, pre-built with `kc.sh build` (`db=postgres`, `health-enabled=true`, `metrics-enabled=true`) for the **root path** ([krateo-keycloak-theme](https://github.com/krateo-blueprints/krateo-keycloak-theme), `docs/image.md`). An override must be built with the same build options (the operator starts a custom image `--optimized` and ignores build-time options in the custom resource), or set `keycloak.startOptimized: false`. Empty uses the operator's own Keycloak image (a full start). |
 | `keycloak.startOptimized` | unset | `spec.startOptimized`. Unset decides it: `true` for the Krateo image at the root path; `false` when `keycloak.http.relativePath` is set (`http-relative-path` is a build-time option and the image is built for the root path, so the server re-augments at every start and **startup is slower**; a re-augmentation builds from the custom resource alone); omitted otherwise (the operator then assumes a custom image is already augmented). `true`/`false` forces it; `true` together with `relativePath` is refused at render. The key is a plain boolean: leave it out rather than setting `null`. |
 | `keycloak.startupProbe` | `{}` | `spec.startupProbe` (`failureThreshold`, `periodSeconds`). Empty keeps the operator's default of one-second periods and 600 failures, i.e. up to ten minutes for the server to start; raise `failureThreshold` on slow nodes when the start is unoptimized. |
 | `keycloak.http.httpEnabled` | `true` | allow plain HTTP (`spec.http.httpEnabled`). Set `true` when an ingress/Gateway terminates TLS upstream. |
@@ -31,11 +31,16 @@ double as the CR field reference.
 | `keycloak.http.certificate.issuerRef.{kind,name}` | `ClusterIssuer` / `krateo-private-ca` | the issuer, e.g. [krateo-private-ca](https://github.com/krateo-blueprints/krateo-private-ca), whose issuance policy must allow those names from this namespace. |
 | `keycloak.http.certificate.extraDnsNames` | `[]` | additional DNS names. |
 | `keycloak.http.certificate.duration` | `""` | certificate lifetime; set it when the issuer's policy bounds the duration. |
+| `keycloak.http.certificate.allowSingleInstance` | `false` | with `certificate.enabled` and `keycloak.instances` below 2 the render is refused unless this is `true`. Every renewal restarts Keycloak: with one instance the sign-in page is unavailable for about 11 s and a sign-in in progress starts over; with two the restart is rolling and neither happens (measured once each; open sessions continue in both). Set `keycloak.instances: 2`, or `true` to accept the gap, e.g. when the renewal time is one you chose in a quiet period. |
 | `keycloak.ingress.enabled` | `true` | render the operator-managed ingress (`spec.ingress.enabled`). |
 | `keycloak.ingress.className` | `""` | ingress class; empty uses the cluster default. |
 | `keycloak.proxyHeaders` | `xforwarded` | which proxy headers Keycloak trusts (`spec.proxy.headers`): `""` (none), `forwarded` or `xforwarded`. Whatever the mode, Keycloak believes those headers from any client that can open a connection to it; narrow who can with `keycloak.networkPolicy`. |
 | `keycloak.networkPolicy.{http,https,management}` | `{}` (nothing rendered) | who may connect to the Keycloak pods, passed as they are to `spec.networkPolicy` of the Keycloak CR (the operator's own NetworkPolicy). Each key is a list of standard Kubernetes NetworkPolicyPeer (`podSelector` and/or `namespaceSelector`, or an `ipBlock`), ports `http` 8080, `https` 8443, `management` 9000. See below. |
-| `keycloak.additionalOptions` | `[]` | extra Keycloak options rendered into `spec.additionalOptions` as `{name, value}` pairs — e.g. `{name: hostname-strict, value: "false"}` or `{name: metrics-enabled, value: "true"}`. For the Krateo image the chart always adds `{name: metrics-enabled, value: "true"}` (optimized or not) unless you set a `metrics-enabled` entry yourself, which is kept as is: the image is built with it, and the operator creates the ServiceMonitor from the CR's options, not the image. |
+| `keycloak.additionalOptions` | `[]` | extra Keycloak options rendered into `spec.additionalOptions` as `{name, value}` pairs, or `{name, secret: {name, key}}` to take the value from a Secret in the release namespace (exactly one of `value` or `secret` per entry; an empty string as `value` is valid; the render names the entry number when both or neither is set; see [Options from a Secret](#options-from-a-secret)) — e.g. `{name: hostname-strict, value: "false"}` or `{name: metrics-enabled, value: "true"}`. For the Krateo image the chart always adds `{name: metrics-enabled, value: "true"}` (optimized or not) unless you set a `metrics-enabled` entry yourself, which is kept as is: the image is built with it, and the operator creates the ServiceMonitor from the CR's options, not the image. |
+| `keycloak.resources`, `db.cloudnativepg.resources` | `{}` / `{}` (nothing rendered) | resource requests and limits (`cpu`, `memory`) of the Keycloak pod and of the database pod, passed to `spec.resources` of the Keycloak custom resource and of the CloudNativePG Cluster; values measured in the README, "Resource requests for Keycloak and its database". Set only requests, no CPU limit. A change replaces the pod. |
+| `keycloak.scheduling` | `{}` (nothing rendered) | `spec.scheduling`, passed through: `priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`. See [Scheduling](#scheduling-keycloakscheduling). |
+| `keycloak.update.strategy` / `.revision` | `""` / `""` (nothing rendered) | `spec.update`: `RecreateOnImageChange`, `Auto` or `Explicit`; `revision` is required with `Explicit` and refused with any other strategy. See [Update strategy](#update-strategy-keycloakupdate). |
+| `keycloak.podDisruptionBudget.enabled` | `false` | render a `PodDisruptionBudget` for the Keycloak pods: `maxUnavailable: 1`, `unhealthyPodEvictionPolicy: AlwaysAllow`. The operator creates none. Needs Kubernetes 1.27 or later. Measured (kind, Kubernetes 1.35): with two instances a second eviction right after the first is refused (429) and a drain of a node with one Keycloak pod finishes with no failed sign-in request; with ONE instance `disruptionsAllowed` is 1, an eviction is accepted, and a drain finished in 2 seconds with the pod Ready and in 11 seconds with it not Ready (control: a budget of `minAvailable: 1` held the drain until it was stopped after 60 seconds). |
 | `keycloak.truststores` | `[]` (nothing rendered) | private certificate authorities for the connections Keycloak makes itself (a mail server, LDAP, an outside sign-in provider), in addition to the public ones it trusts anyway; rendered into `spec.truststores`. Entries `{name, configMap: {name, optional}}` or `{name, secret: {name, optional}}`, exactly one of the two. See below. |
 
 ### A private certificate authority (`keycloak.truststores`)
@@ -243,3 +248,78 @@ warning when the Secret still holds it. Change the admin password in the console
 - **`db.provider` picks exactly one backing store.** `cloudnativepg` renders the
   `Cluster` and ignores `db.host`/`db.secret`; `external` uses `db.host`/`db.secret` and
   renders no `Cluster`.
+
+### Scheduling (`keycloak.scheduling`)
+
+`keycloak.scheduling` is passed to `spec.scheduling` of the Keycloak custom resource as given (default `{}`: nothing is rendered). Its keys are the four of the operator: `priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`; below them the content is a standard Kubernetes one and the operator's custom resource validates it.
+
+What the operator does by itself (Keycloak operator 26.8.3, `KeycloakDeploymentDependentResource.handleScheduling`, and its documentation, `docs/guides/operator/advanced-configuration.adoc`): when the pods have no `topologySpreadConstraints`, it adds two soft ones, one per zone (`topology.kubernetes.io/zone`) and one per node (`kubernetes.io/hostname`), `maxSkew: 1`, `whenUnsatisfiable: ScheduleAnyway`. It sets no affinity. **Soft means the scheduler may still put two pods on one node**, for example on a cluster with one node or when one node has all the room. Your own `topologySpreadConstraints` **replace both defaults**; `affinity` on its own leaves them in place.
+
+The pods carry four labels to select on: `app: keycloak`, `app.kubernetes.io/managed-by: keycloak-operator`, `app.kubernetes.io/instance: <keycloak.name>` and `app.kubernetes.io/component: server`.
+
+Pods on different machines, required, with the zone spread kept soft:
+
+```yaml
+keycloak:
+  instances: 2
+  scheduling:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app: keycloak
+            app.kubernetes.io/managed-by: keycloak-operator
+            app.kubernetes.io/instance: keycloak
+            app.kubernetes.io/component: server
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: keycloak
+            app.kubernetes.io/managed-by: keycloak-operator
+            app.kubernetes.io/instance: keycloak
+            app.kubernetes.io/component: server
+```
+
+With fewer machines than instances, a required rule leaves a pod `Pending`, and so does a rolling update when there is no room for the replacement pod. The update Job of the `Auto` update strategy (see below) inherits this scheduling.
+
+### Update strategy (`keycloak.update`)
+
+`keycloak.update.strategy` is `spec.update.strategy` of the Keycloak custom resource; empty (the default) renders nothing and the operator uses its own default. What each does (Keycloak operator 26.8.3, `docs/guides/operator/rolling-updates.adoc` and `update/impl/*UpdateLogic.java`):
+
+| strategy | a change of the image name or tag | other changes of the CR |
+|---|---|---|
+| `RecreateOnImageChange` (the operator's default) | **stops all pods, then starts them: downtime, also with two instances** | rolling, one pod at a time |
+| `Auto` | the operator runs a Job that compares the current and the new image: rolling for the same Keycloak version or a newer patch version of the same `major.minor` line, otherwise a recreate; any failure of the Job is a recreate | the same decision |
+| `Explicit` | rolling while `keycloak.update.revision` is unchanged, a recreate when it changes (also the first time `Explicit` is set) | the same |
+
+So with the operator's default every change of `keycloak.image` stops all pods, a new theme tag included, even with `keycloak.instances: 2`. A renewal of the serving certificate is a different case: it changes neither the image, the arguments nor the environment, so it is always a rolling update whatever the strategy.
+
+`keycloak.update.revision` is required with `Explicit` (the operator's custom resource is refused without it) and is refused with any other strategy, because only `Explicit` reads it and a key that does nothing is a trap. `Auto` starts a Job with the new image next to the pods, so it needs the image pulled and room for one more pod while it runs; the operator's service account needs rights on Jobs and Pods in the namespace, which the operator chart gives it.
+
+**Measured** (kind, Kubernetes 1.35, two instances, a sign-in tried every second and one sign-in left open across the change, operator and Keycloak in the same namespace; `hack/e2e/availability.sh`): a change of the image tag with the default strategy left the sign-in page unavailable for 13 to 15 seconds (three runs) and the open sign-in did not complete; with `Auto` the same change was rolling, with no failed request and the open sign-in completing, the update Job took about 10 seconds and the operator needed no right beyond what its chart grants; `Explicit` recreated the first time and on a new revision (13 to 14 seconds down) and rolled with an unchanged revision (none down). A renewal of the certificate was rolling under all three strategies, with no failed request. `Auto` rolled both when it was set in the same step as the image change and when it was already set and only the image changed (and back). With `Auto`, the required spread and 3 instances on 3 machines (every machine held a Keycloak pod) the update Job still found room (its pod ran after 6 seconds and finished after 11), and the change rolled with no failed request in 80 seconds. Without room for the Job (no machine with space for one more pod) the change waits for it; for how long is not known. All rows with `keycloak.scheduling` set to the required spread over nodes; the operator's default placement was measured only in the first rows.
+
+**Recommendation:** for a release that changes the image tag within one `major.minor` line (themes, patch versions) set `keycloak.update.strategy: Auto` together with `keycloak.instances: 2` or more. With `Auto` the operator decides per change: rolling when it finds the two images compatible, otherwise a recreate as with the default. Not measured: a change of the `major.minor` version (a recreate is expected), a Keycloak in another namespace than the operator (the operator chart grants its rights in its own release namespace only, so that layout is not supported by this chart), and the operator releases after 26.8.3.
+
+### Options from a Secret
+
+A sensitive option (a password, a client secret) does not have to be in the values in clear text: give the entry `secret: {name, key}` instead of `value`. The operator passes it to the pod as an environment variable that reads that Secret key (`valueFrom.secretKeyRef`). Exactly one of `value` or `secret` per entry; the chart refuses both and neither, naming the entry number. An empty string as `value` stays valid.
+
+```yaml
+keycloak:
+  additionalOptions:
+    - name: log-level
+      secret:
+        name: my-keycloak-options
+        key: log-level
+```
+
+In the Keycloak operator 26.8.3:
+
+- The custom resource accepts `secret` with `name` and `key` (and `optional`, which this chart does not expose) on every item of `spec.additionalOptions`.
+- The Secret is watched: the operator puts a hash of it on the pod template, so a changed Secret restarts the pods as a rolling update, in the same way as a renewed serving certificate. A Secret that does not exist (and is not optional) is recorded as missing on the StatefulSet, and the pod cannot start.
+- Use a Secret for runtime options (passwords, URLs, log levels). An option that is baked into the image at build time is not changed this way (expected, not measured).
+- Whoever can write the Secret can change the option and thereby restart the pods. Give write access to that Secret only to those who may change Keycloak's settings.

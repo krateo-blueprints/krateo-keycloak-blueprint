@@ -11,6 +11,24 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-28 — 0.19.0: a serving certificate with one instance must be accepted (BREAKING for that case)
+
+**keycloak**: new `keycloak.http.certificate.allowSingleInstance` (default `false`). With `keycloak.http.certificate.enabled: true` and `keycloak.instances` below 2 the render now stops, naming both ways out: `keycloak.instances: 2`, or `allowSingleInstance: true`. **BREAKING for an installation that has the certificate on with one instance:** its next upgrade is refused until one of the two is set. Why: every renewal of the certificate restarts Keycloak (the operator hashes the Secret into the pod template). Measured once each, on a renewal: with one instance the sign-in page was unavailable for 11 s and a sign-in in progress had to start over ("Your login attempt timed out"); with two the restart was rolling, the sign-in page was never unavailable and the sign-in in progress completed; open sessions continued in both. With the certificate off, or with two instances, the render is unchanged. Checked by `hack/check-single-instance.py` (lint).
+
+**keycloak**: new `keycloak.scheduling` (default `{}`: nothing rendered, the render is unchanged) passes `priorityClassName`, `affinity`, `tolerations` and `topologySpreadConstraints` to the Keycloak CR. The operator's own default is a soft spread over zones and nodes; your own topology spread constraints replace both of its defaults. Checked by `hack/check-availability.py` (lint).
+
+**keycloak**: new `keycloak.update.strategy` (`RecreateOnImageChange`, `Auto`, `Explicit`; default empty: nothing rendered, the operator's default applies) and `keycloak.update.revision` (required with `Explicit`, refused with any other strategy). The docs say plainly that with the operator's default every change of the image tag stops all pods, also with two instances.
+
+**keycloak**: new `keycloak.podDisruptionBudget.enabled` (default `false`: nothing rendered) renders a `PodDisruptionBudget` for the Keycloak pods (`maxUnavailable: 1`, `unhealthyPodEvictionPolicy: AlwaysAllow`, which needs Kubernetes 1.27 or later); the operator creates none. A node drain then takes one pod at a time and waits for it to come back; a single instance does not block a drain.
+
+**keycloak**: `keycloak.additionalOptions` entries now take `secret: {name, key}` instead of `value`, so a sensitive option is never in the values in clear text. Exactly one of the two per entry; both or neither fails the render with the entry number; an empty string as `value` stays valid; without `secret` the render is byte for byte the same. A changed Secret restarts the pods as a rolling update (read in the operator 26.8.3).
+
+**keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.1`, pinned by digest. The default image carries the sign-in pages 0.3.1 (the authenticator app set-up fits a small window).
+
+**keycloak**: new `keycloak.resources` and `db.cloudnativepg.resources` (default `{}`: nothing rendered, the render is unchanged) set resource requests and limits for Keycloak and its database. Without a CPU request a pod is served last on a node whose CPUs are all in use; the README has measured sign-in times and a recommendation. A change replaces the pods: set both keys together with an upgrade that restarts them anyway.
+
+**keycloak-operator**: a second installation in the same cluster is refused, with a message that says where to find the first one (`templates/once.yaml`). The cluster roles have fixed names, so two installations would share them. The installation that owns them installs, upgrades and rolls back as before; the check reads one ClusterRole and renders nothing.
+
 ## 2026-12-24 — 0.18.1: a README in the `keycloak-operator` package
 
 **keycloak-operator**: the package carries a README: install it in the namespace it watches (the chart grants the operator's rights only there), the values, and what stays after the chart is deleted (the four CRDs and every Keycloak object). **keycloak**: unchanged. Documentation only; no template or value changes.

@@ -28,7 +28,7 @@ Credential validation is the same as the archiving ObjectStore's (keycloak.objec
 {{- $name := printf "%s-recovery-source" .Values.db.cloudnativepg.clusterName }}
 {{- $explicit := dig "source" "objectStore" "" $rec }}
 {{- if and $explicit (ne $explicit $name) }}
-{{- fail (printf "db.cloudnativepg.recovery.source.objectStore %q conflicts with %s.enabled: the recovery reads from the recovery-only store %s. Leave source.objectStore empty (or set it to %s), or switch the store off" $explicit $pfx $name $name) }}
+{{- fail (printf "db.cloudnativepg.recovery.source.objectStore conflicts with %s.enabled: the recovery reads from the recovery-only store, named db.cloudnativepg.clusterName followed by -recovery-source. Leave source.objectStore empty (or set it to that name), or switch the store off" $pfx) }}
 {{- end }}
 {{- $esName := printf "%s-credentials" $name }}
 {{- $out := dict }}

@@ -45,6 +45,8 @@ jobs:
 
       - name: Install Helm
         uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3 # fixed: without a version the action looks up the newest and falls back to an old one when the lookup fails
 
       - name: Stamp the CHART_VERSION placeholder for CI
         run: |
@@ -140,6 +142,40 @@ jobs:
           set -euo pipefail
           python3 -m pip install --quiet pyyaml
           python3 hack/check-truststores.py
+
+      # keycloak.http.certificate.allowSingleInstance: a serving certificate with one instance is refused unless accepted.
+      - name: Gate the single-instance certificate refusal (hack/check-single-instance.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-single-instance.py
+
+      # keycloak.scheduling / keycloak.update / keycloak.podDisruptionBudget: off renders nothing and equals origin/main; on reaches the CR; refusals.
+      - name: Gate the availability keys (hack/check-availability.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-availability.py
+
+      - name: Negative control for the availability gate (hack/check-availability-negative.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-availability-negative.py
+
+      # keycloak.additionalOptions[].secret: exactly one of value or secret, empty string still valid, default render unchanged.
+      - name: Gate additionalOptions secret entries (hack/check-additional-options.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-additional-options.py
+
+      # keycloak.resources / db.cloudnativepg.resources: off renders nothing and equals origin/main; on reaches the CR and the Cluster.
+      - name: Gate the resources keys (hack/check-resources.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-resources.py
 
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |

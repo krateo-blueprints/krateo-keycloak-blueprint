@@ -17,9 +17,15 @@ renders. The operator's version is this chart's `appVersion`.
   The chart gives the operator its rights only in the namespace it is installed in. If `watchNamespaces` names another namespace, a
   list with other namespaces, or `JOSDK_WATCH_ALL`, you have to grant the same rights there yourself; without them the operator
   restarts again and again and never becomes ready.
-- Install it once per cluster. Its cluster roles and the CRDs have fixed names.
+- **Install it once per cluster.** Its cluster roles and the CRDs have fixed names. A second installation, with another name or in
+  another namespace, is refused: the chart looks for its cluster role in the cluster. The annotations of that role say where the first
+  installation is: `kubectl get clusterrole keycloak-operator-clusterrole -o jsonpath='{.metadata.annotations}'`. The check needs a cluster
+  to look at, so `helm template` and tools that only render do not run it. An operator that was installed without Helm (no such
+  annotations) is refused as well: remove it first.
 - A small or busy node can need more time for the first start: raise `startupProbe.failureThreshold` (for example to 30, about five
   minutes).
+- The operator asks for 300m CPU. An upgrade runs the old and the new pod side by side for a moment, so the node needs that much free
+  twice; without it the upgrade waits.
 
 ## Values
 
@@ -46,6 +52,6 @@ kubectl delete crd keycloaks.k8s.keycloak.org keycloakrealmimports.k8s.keycloak.
 ```
 
 Installing the chart again takes the kept CRDs over when the release name and the namespace are the same as before. With another name
-or namespace Helm refuses (`invalid ownership metadata`).
+or namespace plain Helm refuses (`invalid ownership metadata`); Krateo takes them over.
 
 More: [configuration and usage](https://github.com/krateo-blueprints/krateo-keycloak-blueprint/tree/main/docs).

@@ -1,0 +1,20 @@
+{{- if dig "podDisruptionBudget" "enabled" false .Values.keycloak }}
+# Keeps a node drain from taking down more than one Keycloak pod at a time. The operator creates no PodDisruptionBudget of its own.
+# maxUnavailable: 1 (not minAvailable: 1) so that a single instance does not block a drain; unhealthyPodEvictionPolicy AlwaysAllow
+# (Kubernetes 1.27 and later, on by default there) so that a pod that never became Ready does not block one either.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Values.keycloak.name }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: keycloak
+      app.kubernetes.io/managed-by: keycloak-operator
+      app.kubernetes.io/instance: {{ .Values.keycloak.name }}
+      app.kubernetes.io/component: server
+{{- end }}

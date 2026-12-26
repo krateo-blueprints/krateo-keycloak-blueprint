@@ -19,7 +19,7 @@ upgrade with --reuse-values from a release without the keys renders nothing.
 {{- $main := $c.clusterName }}
 {{- $name := required "db.cloudnativepg.recovery.clusterName is required when recovery.enabled" $r.clusterName }}
 {{- if eq $name $main }}
-{{- fail (printf "db.cloudnativepg.recovery.clusterName must differ from db.cloudnativepg.clusterName (%s): the recovery Cluster is a second Cluster next to the main one" $main) }}
+{{- fail "db.cloudnativepg.recovery.clusterName must differ from db.cloudnativepg.clusterName: the recovery Cluster is a second Cluster next to the main one" }}
 {{- end }}
 {{- /* A physical restore cannot cross a PostgreSQL major, and the operator's default image for NEW clusters may be a newer major
      than the source's (CloudNativePG 1.31 defaults new clusters to PostgreSQL 19). So the image is explicit, never defaulted. */ -}}
@@ -30,7 +30,7 @@ upgrade with --reuse-values from a release without the keys renders nothing.
 {{- if get $t $k }}{{ $targets = append $targets $k }}{{ end }}
 {{- end }}
 {{- if gt (len $targets) 1 }}
-{{- fail (printf "db.cloudnativepg.recovery.target: at most one of time, lsn, name; got %s" (join ", " $targets)) }}
+{{- fail "db.cloudnativepg.recovery.target: at most one of time, lsn, name (more than one is set)" }}
 {{- end }}
 {{- $os := dig "backup" "objectStore" dict $c }}
 {{- $src := $r.source | default dict }}
@@ -51,14 +51,14 @@ upgrade with --reuse-values from a release without the keys renders nothing.
 {{- end }}
 {{- $arcServer = $arc.serverName | default $name }}
 {{- if eq $arcServer $srcServer }}
-{{- fail (printf "db.cloudnativepg.recovery.archive.serverName %q is the source's serverName: the recovery Cluster would write into the archive it restores from; choose its own" $arcServer) }}
+{{- fail "db.cloudnativepg.recovery.archive.serverName is the source's serverName: the recovery Cluster would write into the archive it restores from; choose its own" }}
 {{- end }}
 {{- if eq $arcServer ($os.serverName | default $main) }}
-{{- fail (printf "db.cloudnativepg.recovery.archive.serverName %q is the main cluster's archive folder; choose its own" $arcServer) }}
+{{- fail "db.cloudnativepg.recovery.archive.serverName is the main cluster's archive folder; choose its own" }}
 {{- end }}
 {{- end }}
 {{- if not $img }}
-{{- fail (printf "db.cloudnativepg.recovery.imageName is required when recovery.enabled: a physical restore cannot cross a PostgreSQL major version, and the operator's default image for NEW clusters (CloudNativePG 1.31: PostgreSQL 19) may be newer than the source's. Set it to the source Cluster's image: kubectl get cluster %s -o jsonpath='{.status.image}'" $main) }}
+{{- fail "db.cloudnativepg.recovery.imageName is required when recovery.enabled: a physical restore cannot cross a PostgreSQL major version, and the operator's default image for NEW clusters (CloudNativePG 1.31: PostgreSQL 19) may be newer than the source's. Set it to the source Cluster's image, which you read from the Cluster named by db.cloudnativepg.clusterName: kubectl get cluster NAME -o jsonpath='{.status.image}'" }}
 {{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster

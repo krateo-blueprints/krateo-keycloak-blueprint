@@ -1,5 +1,6 @@
 {{- $c := .Values.keycloak.http.certificate }}
 {{- if $c.enabled }}
+{{- include "keycloak.checkCertificateInstances" . }}
 {{- $secret := required "keycloak.http.tlsSecretName is required when keycloak.http.certificate.enabled (the Secret cert-manager writes and Keycloak serves)" .Values.keycloak.http.tlsSecretName }}
 {{- $svc := printf "%s-service" .Values.keycloak.name }}
 # Keycloak's serving certificate. The operator names the Keycloak Service <name>-service; these are

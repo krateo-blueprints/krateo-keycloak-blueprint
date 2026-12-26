@@ -37,7 +37,8 @@
                   }
                 },
                 "extraDnsNames": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                "duration": { "type": "string", "pattern": "^([0-9]+h)?$" }
+                "duration": { "type": "string", "pattern": "^([0-9]+h)?$" },
+                "allowSingleInstance": { "type": "boolean" }
               }
             }
           }
@@ -337,8 +338,12 @@
           "type": "array",
           "items": {
             "type": "object",
-            "properties": { "name": { "type": "string" }, "value": { "type": "string" } },
-            "required": ["name", "value"]
+            "properties": {
+              "name": { "type": "string" },
+              "value": { "type": "string" },
+              "secret": { "type": "object", "additionalProperties": false, "required": ["name", "key"], "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 253 }, "key": { "type": "string", "minLength": 1, "maxLength": 253 } } }
+            },
+            "required": ["name"]
           }
         },
         "truststores": {
@@ -354,6 +359,38 @@
               "configMap": { "type": "object", "additionalProperties": false, "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 253 }, "optional": { "type": "boolean" } } },
               "secret": { "type": "object", "additionalProperties": false, "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 253 }, "optional": { "type": "boolean" } } }
             }
+          }
+        },
+        "update": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How the operator applies a change to the running pods (spec.update). Empty strategy: nothing rendered, the operator's default RecreateOnImageChange applies. revision is required with Explicit and refused with any other strategy.",
+          "properties": {
+            "strategy": { "type": "string", "enum": ["", "RecreateOnImageChange", "Auto", "Explicit"] },
+            "revision": { "type": "string", "maxLength": 253 }
+          }
+        },
+        "podDisruptionBudget": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A PodDisruptionBudget for the Keycloak pods: maxUnavailable 1, unhealthyPodEvictionPolicy AlwaysAllow (Kubernetes 1.27 and later). Off by default.",
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "resources": { "type": "object", "additionalProperties": false, "properties": {
+          "requests": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?m?$" }, "memory": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" } } },
+          "limits": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?m?$" }, "memory": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" } } }
+        } },
+        "scheduling": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Where the Keycloak pods run (spec.scheduling of the Keycloak CR), passed through as given. Default {}: nothing rendered and the operator's soft spread over zones and nodes stays; your own topologySpreadConstraints replace both of its defaults.",
+          "properties": {
+            "priorityClassName": { "type": "string", "maxLength": 253 },
+            "affinity": { "type": "object" },
+            "tolerations": { "type": "array", "maxItems": 64, "items": { "type": "object" } },
+            "topologySpreadConstraints": { "type": "array", "maxItems": 16, "items": { "type": "object" } }
           }
         }
       }
@@ -378,6 +415,10 @@
                 "storageClass": { "type": "string" }
               }
             },
+            "resources": { "type": "object", "additionalProperties": false, "properties": {
+          "requests": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?m?$" }, "memory": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" } } },
+          "limits": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?m?$" }, "memory": { "type": "string", "maxLength": 32, "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" } } }
+        } },
             "walStorage": {
               "type": "object",
               "description": "A separate volume for the WAL (CNPG spec.walStorage); off by default (size empty renders nothing). Can be added to a running cluster but never removed again (CNPG).",

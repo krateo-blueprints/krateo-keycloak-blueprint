@@ -16,7 +16,7 @@ keycloak:
   # (https://github.com/krateo-blueprints/krateo-keycloak-theme, docs/image.md). Pinned by digest.
   # An override must be built with the same build options, or set keycloak.startOptimized: false;
   # an empty value uses the operator's own Keycloak image (a full, unoptimized start).
-  image: ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.0@sha256:9b0923d345b70da14ea1f67e8e712335e201fc2840cb5e8f7b21c716242dd5c2
+  image: ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.1@sha256:b56304dfe1aa7d8ea557af02c839c0ea7df8baddde2d95307ec5456e077c99a5
   # spec.startOptimized. Unset (the default; keep the key absent, a null fails the schema) decides it: true for the Krateo image at the root path,
   # false when http.relativePath is set (http-relative-path is a build-time option the image is not
   # built with, so the server re-augments at every start; startup is slower), unset otherwise (the
@@ -54,6 +54,13 @@ keycloak:
       extraDnsNames: []
       # Empty = the issuer's default; set it when the issuer's policy bounds the duration.
       duration: ""
+      # Every renewal of the certificate restarts Keycloak (the operator hashes the Secret into the pod
+      # template). With ONE instance that is a gap of about 11 s without a sign-in page, and a sign-in in
+      # progress has to start over; with TWO the restart is rolling and neither happens (measured once, each;
+      # open sessions continue in both). So the render is refused when `certificate.enabled` is true and
+      # `keycloak.instances` is below 2, unless this is true: it accepts the gap, e.g. when the renewal time
+      # is one you chose in a quiet period.
+      allowSingleInstance: false
 
   ingress:
     enabled: true
@@ -88,7 +95,79 @@ keycloak:
   #             kubernetes.io/metadata.name: example-monitoring
   networkPolicy: {}
 
-  # Extra Keycloak options rendered into spec.additionalOptions.
+  # Where the Keycloak pods run (spec.scheduling of the Keycloak CR), passed through as given: priorityClassName, affinity,
+  # tolerations, topologySpreadConstraints. Default {}: nothing is rendered and the operator's defaults stay.
+  # The operator's default (Keycloak operator 26.8.3, KeycloakDeploymentDependentResource.handleScheduling): when the pod has
+  # no topologySpreadConstraints of its own it adds TWO soft ones, per zone (topology.kubernetes.io/zone) and per node
+  # (kubernetes.io/hostname), maxSkew 1, whenUnsatisfiable ScheduleAnyway. Soft means the scheduler may still put two pods on
+  # one node. Your own topologySpreadConstraints REPLACE BOTH defaults; affinity alone leaves them in place.
+  # The pod labels to select on (each pod carries all four; app.kubernetes.io/instance is keycloak.name):
+  #   app: keycloak, app.kubernetes.io/managed-by: keycloak-operator, app.kubernetes.io/instance: <keycloak.name>,
+  #   app.kubernetes.io/component: server.
+  # Example, "pods on different machines, required", keeping the zone spread soft:
+  #   scheduling:
+  #     topologySpreadConstraints:
+  #       - maxSkew: 1
+  #         topologyKey: kubernetes.io/hostname
+  #         whenUnsatisfiable: DoNotSchedule
+  #         labelSelector:
+  #           matchLabels:
+  #             app: keycloak
+  #             app.kubernetes.io/managed-by: keycloak-operator
+  #             app.kubernetes.io/instance: keycloak
+  #             app.kubernetes.io/component: server
+  #       - maxSkew: 1
+  #         topologyKey: topology.kubernetes.io/zone
+  #         whenUnsatisfiable: ScheduleAnyway
+  #         labelSelector:
+  #           matchLabels:
+  #             app: keycloak
+  #             app.kubernetes.io/managed-by: keycloak-operator
+  #             app.kubernetes.io/instance: keycloak
+  #             app.kubernetes.io/component: server
+  # With fewer machines than instances a required rule leaves a pod Pending, and so does a rolling update when there is no room.
+  # The update Job of the Auto update strategy inherits this scheduling.
+  scheduling: {}
+
+  # Resource requests and limits of the Keycloak pod (spec.resources of the Keycloak CR); empty = nothing rendered, so the operator's own
+  # memory default (request 1700Mi, limit 2Gi) applies and the pod has NO CPU request. On a node whose CPUs are all in use a pod gets CPU in
+  # proportion to its CPU request, and Keycloak's password check costs a lot of CPU: set a CPU request (requests.cpu). The operator adds its
+  # memory defaults for whichever of requests.memory and limits.memory you leave out. A CPU LIMIT is not recommended: it throttles the pod
+  # even on a node with free CPU. Changing it replaces the pod (with one instance Keycloak is unavailable meanwhile). Example:
+  #   resources:
+  #     requests:
+  #       cpu: 250m
+  resources: {}
+
+  # How the operator applies a change to the running Keycloak pods (spec.update of the Keycloak CR). Empty strategy (the default):
+  # nothing is rendered and the operator's own default applies, RecreateOnImageChange.
+  #   RecreateOnImageChange  a change of the image name or tag stops ALL pods, then starts them (downtime, also with two instances);
+  #                          any other change of the CR is a rolling update.
+  #   Auto                   the operator runs a Job that compares the current and the new image and rolls when it can: the same
+  #                          Keycloak version, or a newer patch version of the same major.minor line; otherwise it recreates. The
+  #                          Job needs the new image pulled and room for one more pod while it runs.
+  #   Explicit               rolling when `revision` is unchanged, recreate when it changes; any other change of the CR is rolling.
+  #                          `revision` is required with it, and refused with any other strategy (it would do nothing).
+  # A renewal of the serving certificate is never decided by this: it is always a rolling update (one pod at a time).
+  update:
+    strategy: ""
+    revision: ""
+
+  # A PodDisruptionBudget for the Keycloak pods (the operator creates none): at most ONE pod may be taken down by a voluntary
+  # disruption such as a node drain, so with two instances a drain waits for the first pod to come back before it takes the next.
+  # maxUnavailable is 1 (not minAvailable: 1), so one instance does not block a drain; unhealthyPodEvictionPolicy is AlwaysAllow
+  # (Kubernetes 1.27 and later), so a pod that never became Ready does not block one. It does not stop a drain from taking BOTH
+  # pods if they are on the same node and the node goes away: use keycloak.scheduling to put them on different machines.
+  podDisruptionBudget:
+    enabled: false
+
+  # Extra Keycloak options rendered into spec.additionalOptions. Each entry is a name plus exactly one of value or secret
+  # (a Secret in this namespace, so that a sensitive option is never in the values in clear text):
+  #  - name: log-level
+  #    secret:
+  #      name: my-keycloak-options
+  #      key: log-level
+  # An empty string as value stays valid. A change of the Secret restarts the pods (rolling); see docs/configuration.md.
   additionalOptions: []
   #  - name: metrics-enabled
   #    value: "true"
@@ -125,6 +204,14 @@ db:
     instances: 1            # >=3 for HA in production
     owner: keycloak         # role that owns `database`; also the -app Secret username
     imageName: ""           # pin e.g. ghcr.io/cloudnative-pg/postgresql:17; "" = CNPG default
+    # Resource requests and limits of the database pod (CNPG spec.resources); empty = nothing rendered, so the pod has neither a request nor
+    # a limit. Changing it replaces the instance: with one instance the database is away for the time the pod needs to restart (the password check failed for about 8 seconds on kind). Set the
+    # memory request too: a pod without requests is among the first to be evicted when the node runs out of memory. Example:
+    #   resources:
+    #     requests:
+    #       cpu: 100m
+    #       memory: 512Mi
+    resources: {}
     storage:
       size: 1Gi
       storageClass: ""      # "" = cluster default
