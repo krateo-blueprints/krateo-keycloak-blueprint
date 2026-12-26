@@ -388,7 +388,8 @@ db:
         time: ""              # RFC 3339, e.g. 2026-01-01T12:00:00+00:00
         lsn: ""
         name: ""              # a restore point name
-      archive:                # off: the recovery Cluster does not archive. On: it archives to this chart's ObjectStore
+      archive:                # off: the recovery Cluster does not archive. On: it archives to this chart's ObjectStore and gets its own
+                              # ScheduledBackup <recovery clusterName>-objectstore (the settings of backup.objectStore.scheduledBackup)
         enabled: false
         serverName: ""        # "" = the recovery clusterName; refused when it equals the source's or the main's
     # Which Cluster Keycloak connects to (its -rw Service and -app Secret): main (default) or recovery.

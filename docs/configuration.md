@@ -159,7 +159,7 @@ publishes.
 | `db.cloudnativepg.recovery.source.store.externalSecret.*` | off | the same ExternalSecret option as `backup.objectStore.externalSecret.*`, producing `<clusterName>-recovery-source-credentials`. |
 | `db.cloudnativepg.recovery.source.store.sidecar.checksumsWhenRequired` | `false` | as `backup.objectStore.sidecar.checksumsWhenRequired`, for the recovery-only store. |
 | `db.cloudnativepg.recovery.target.time` / `.lsn` / `.name` | `""` | the recovery target; at most one; none = the latest archived WAL. |
-| `db.cloudnativepg.recovery.archive.enabled` / `.serverName` | `false` / `""` | let the recovery Cluster archive to this chart's ObjectStore under its own serverName (default its clusterName); the source's and the main's serverName are refused. |
+| `db.cloudnativepg.recovery.archive.enabled` / `.serverName` | `false` / `""` | let the recovery Cluster archive to this chart's ObjectStore under its own serverName (default its clusterName); the source's and the main's serverName are refused. It also renders a ScheduledBackup `<recovery clusterName>-objectstore` for the restored Cluster (the settings of `backup.objectStore.scheduledBackup`); the same name the main template renders after the promotion, so the schedule is taken over. At promotion set `backup.objectStore.serverName` to the folder the restored database already uses (README, "Promoting the restored cluster"). |
 | `db.cloudnativepg.serve` | `main` | which Cluster the `Keycloak` CR connects to (its `-rw` host and `-app` Secret): `main` or `recovery`. `recovery` is refused unless `recovery.enabled`. |
 
 ### `external` mode (`db.host`, `db.port`, `db.secret.*`)

@@ -222,6 +222,15 @@ PostgreSQL's parameters, so plan the room for it.
 object store through the **CloudNativePG barman-cloud plugin** (CNPG-I), so the database can be restored to any
 moment inside the retention window. It is the supported replacement for the in-tree `spec.backup.barmanObjectStore`.
 
+> **Switching backups on for a database that already exists takes TWO `helm upgrade`s, not one.** The first backup the
+> schedule takes at once would fail, because the operator has not yet recreated the database pod with the plugin.
+> 1. `helm upgrade` with `objectStore.enabled: true`; wait for `kubectl wait --for=condition=ContinuousArchiving
+>    cluster/<clusterName> --timeout=15m` (the database restarts once).
+> 2. `helm upgrade` again with one `onDemandBackups` entry; wait until that `Backup` is `completed`.
+>
+> Only then do backups and point-in-time restore work. Details: "Backups on demand, and enabling on an existing cluster".
+> A new install needs neither step.
+
 **Cluster prerequisites** (once, beside CloudNativePG): CloudNativePG **>= 1.30**, **cert-manager**, and the plugin
 installed in the operator's namespace. Tested with **plugin-barman-cloud v0.16.0** (the latest release; it requires CloudNativePG 1.30 or later, tested on 1.30.1 and 1.31.0 in CI)
 and cert-manager v1.21.4, installed from upstream's Helm chart `plugin-barman-cloud` 0.9.0 (appVersion v0.16.0) into the
@@ -423,14 +432,67 @@ selects which Cluster Keycloak connects to.
 
 `recovery.archive.enabled: true` makes the recovery Cluster archive WAL to this chart's ObjectStore under its **own**
 `serverName` (default its clusterName). The render refuses the source's serverName (the Cluster would write into the
-archive it restores from) and the main cluster's.
+archive it restores from) and the main cluster's. It also renders a `ScheduledBackup` named `<recovery clusterName>-objectstore`
+(method `plugin`, with the settings of `backup.objectStore.scheduledBackup`), so the restored database has its own full backups
+next to its WAL; without `archive` there is no schedule (a full backup without WAL archiving could not restore anything). The
+first full backup is requested when the schedule is created (`scheduledBackup.immediate`, default `true`); check it with
+`kubectl get backup`. A point-in-time restore from the restored database's own backups uses
+the restored Cluster's name as the source's `serverName` (CI does that: `e2e-backups`).
 
-**Promoting the restored cluster to be the main** (once verified and served). In one `helm upgrade`: set
-`db.cloudnativepg.clusterName` to the restored Cluster's name, `recovery.enabled: false` and `serve: main`. The restored
-Cluster then becomes the chart's main Cluster (and gets its own ObjectStore, ScheduledBackup and immediate base backup);
-the old main drops out of the manifest and is kept, to be removed later with `kubectl delete`. The CI job exercises this
-(the Cluster stays Ready with its data, Keycloak serves it, and it takes its own base backup); the old archive stays in
-the bucket under the old serverName.
+**After a restore, there are two ways to go on, and they exclude each other for the same database:**
+
+| | Keep serving the restored Cluster beside the main one | Promote the restored Cluster to be the main |
+|---|---|---|
+| Values | `recovery.enabled: true`, `recovery.archive.enabled: true`, `serve: recovery` (or `main`) | `clusterName` = the restored name, `recovery.enabled: false`, `serve: main` (below) |
+| Backups of the restored database | its own schedule `<restored>-objectstore`, its own folder (`archive.serverName`, default the restored name); only with `recovery.archive.enabled` | with archive while restored: the same schedule object, now rendered by the main template. Without archive: a new schedule, see "Restored without archive" below |
+| The old main | still scheduled and archiving | kept as a Cluster but **no longer scheduled** and no longer in the chart |
+| Rolling back | `serve: main` | not by values: the old Cluster is no longer part of the manifest |
+
+**Promoting the restored cluster to be the main** (once verified and served). In ONE `helm upgrade`:
+
+1. set `db.cloudnativepg.clusterName` to the restored Cluster's name, `recovery.enabled: false` and `serve: main`;
+2. set `db.cloudnativepg.backup.objectStore.serverName` to **the folder the restored database already uses**: its
+   `recovery.archive.serverName`, or its cluster name when that was left empty (which is also what an empty
+   `backup.objectStore.serverName` gives, so leave it empty in that case);
+3. empty `backup.objectStore.onDemandBackups` unless you want one more base backup per entry: the entries render again under
+   the new cluster name (this applies to a restore WITH archive; for one without, see "Restored without archive" below).
+
+```yaml
+db:
+  cloudnativepg:
+    clusterName: keycloak-db-restored
+    serve: main
+    recovery:
+      enabled: false
+    backup:
+      objectStore:
+        serverName: ""          # empty = keycloak-db-restored = the folder it archived to while it was restored
+```
+
+What this does: the restored Cluster becomes the chart's main Cluster and archives through its own ObjectStore
+(`<restored>-objectstore`, a new object with the same bucket and credentials). If it archived while it was restored
+(`recovery.archive.enabled`), **its schedule is taken over, not recreated** (same name, same object): there is no second
+schedule and no new first backup, because the base backup and the WAL it already wrote are in the same folder. The old main
+drops out of the manifest and is **kept as a Cluster, but its ScheduledBackup is deleted**: after the promotion the old
+database is no longer backed up (it keeps archiving WAL to its own folder until you delete it with `kubectl delete`). The
+old archive stays in the bucket under the old serverName.
+
+**Restored without archive.** Restore with `recovery.archive.enabled: true` whenever you intend to promote. If the restore ran
+without it, the restored database gets the plugin only at the promotion, and the new schedule's immediate backup fires too
+early, exactly as when backups are switched on for an existing database (see the box at the top): it can fail, and there is then
+no base backup until the next scheduled one. So after such a promotion wait for
+`kubectl wait --for=condition=ContinuousArchiving cluster/<restored name> --timeout=15m`, then add one `onDemandBackups` entry
+and wait for that `Backup` to be `completed`. Do not empty the list in that case: the entry is what takes the first base backup.
+
+**Step 2 matters.** If `backup.objectStore.serverName` still holds the folder of the OLD main (say `old-folder`), the promoted
+Cluster archives into that folder, the old main's, while the old main may still be running. If `recovery.archive.serverName` was
+a name of its own and you leave `backup.objectStore.serverName` empty, the promoted Cluster switches to a different folder: the
+chain of base backups and WAL in the old folder ends there, and a point-in-time restore across the switch is no longer possible.
+A new folder can be what you want (after a major upgrade, for example); just do it knowingly.
+
+The CI job exercises the promotion (the Cluster stays Ready with its data, Keycloak serves it, its schedule is the same object
+with the same uid, exactly one exists, it archives through its own ObjectStore, and a point-in-time restore across the switch
+has the rows written before and after it).
 
 **Pin the main Cluster's image in production.** Set `db.cloudnativepg.imageName` to the live
 `kubectl get cluster <clusterName> -o jsonpath='{.status.image}'`. The operator stores its default image in an existing

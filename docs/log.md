@@ -11,7 +11,11 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
-## 2026-12-28 — 0.19.0: a serving certificate with one instance must be accepted (BREAKING for that case)
+## 2026-12-26 — 0.20.0: a schedule of full backups for the restored database
+
+**keycloak**: with `db.cloudnativepg.recovery.enabled` and `db.cloudnativepg.recovery.archive.enabled` the chart now also renders a `ScheduledBackup` named `<recovery clusterName>-objectstore` for the restored Cluster (method `plugin`, the settings of `backup.objectStore.scheduledBackup`). No new key. Without `recovery.archive.enabled` (the default) the render is byte for byte the same as 0.19.0, and with it the only difference is that one document. After the promotion of the restored Cluster (`clusterName` set to its name) the main template renders the same object: it is taken over, not doubled. The README now says, as numbered steps, what the promotion needs: set `backup.objectStore.serverName` to the folder the restored database already uses (or leave both empty), and that the old main loses its schedule. Checked by `hack/check-object-store-backups.py` (lint) and the `e2e-backups` workflow (schedule, first full backup, point-in-time restore from the restored database's own backup, promotion without a second schedule, and the case of a serverName left unchanged).
+
+## 2026-12-26 — 0.19.0: a serving certificate with one instance must be accepted (BREAKING for that case)
 
 **keycloak**: new `keycloak.http.certificate.allowSingleInstance` (default `false`). With `keycloak.http.certificate.enabled: true` and `keycloak.instances` below 2 the render now stops, naming both ways out: `keycloak.instances: 2`, or `allowSingleInstance: true`. **BREAKING for an installation that has the certificate on with one instance:** its next upgrade is refused until one of the two is set. Why: every renewal of the certificate restarts Keycloak (the operator hashes the Secret into the pod template). Measured once each, on a renewal: with one instance the sign-in page was unavailable for 11 s and a sign-in in progress had to start over ("Your login attempt timed out"); with two the restart was rolling, the sign-in page was never unavailable and the sign-in in progress completed; open sessions continued in both. With the certificate off, or with two instances, the render is unchanged. Checked by `hack/check-single-instance.py` (lint).
 
