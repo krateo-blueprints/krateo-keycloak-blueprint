@@ -600,14 +600,17 @@ if want s; then
 fi
 
 # ---- g4. one instance with the budget ------------------------------------------------------------------------------------------------------
+# A drain can move the pod of the database operator too: its admission webhook then refuses the write for some seconds, so hib is tried again.
 hib() { kc -n "$NS" annotate cluster.postgresql.cnpg.io keycloak-db "cnpg.io/hibernation=$1" --overwrite >/dev/null; }
 kc_notready() { kc -n "$NS" get pod keycloak-0 -o json | jq -e '.status.conditions|any(.type=="Ready" and .status!="True")' >/dev/null; }
 db_ready() { kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db --timeout=5s; }
 make_unready() { # the database goes away (hibernation), so Keycloak's readiness fails; returns 0 when the pod is not Ready
-  hib on; waitfor 48 kc_notready
+  waitfor 24 hib on || return 1
+  waitfor 48 kc_notready
 }
 undo_unready() { # the database pod needs its own node (local storage), so it is uncordoned; a crash-looping pod waits out a backoff, so it is replaced
-  kc uncordon "$DBNODE" >/dev/null; hib off; waitfor 60 db_ready || return 1
+  kc uncordon "$DBNODE" >/dev/null; waitfor 24 hib off || return 1
+  waitfor 60 db_ready || return 1
   kc -n "$NS" delete pod keycloak-0 --wait=false >/dev/null; waitfor 90 ready_n 1
 }
 off_db() { # make sure the only Keycloak pod is NOT on the database node before a drain

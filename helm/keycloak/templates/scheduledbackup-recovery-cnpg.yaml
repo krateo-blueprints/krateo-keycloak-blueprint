@@ -1,0 +1,33 @@
+{{- /*
+Opt-in schedule of full backups for the restored database (db.cloudnativepg.recovery.archive.enabled). The recovery Cluster
+then archives WAL to this chart's ObjectStore under its own serverName (cluster-recovery-cnpg.yaml); without a full backup
+next to that WAL the archive cannot restore anything, so a ScheduledBackup of the same method (plugin) and the same
+settings as the main one (db.cloudnativepg.backup.objectStore.scheduledBackup) is rendered for it.
+
+The name is <recovery clusterName>-objectstore, the name the main template (objectstore-cnpg.yaml) renders once the restored
+Cluster is promoted (db.cloudnativepg.clusterName set to it): the same object is updated, never doubled. Without
+recovery.archive nothing is rendered: a full backup without WAL archiving would be worthless. Read with dig, so an upgrade
+with --reuse-values from a release without the keys renders nothing new.
+*/ -}}
+{{- $c := .Values.db.cloudnativepg | default dict }}
+{{- $r := dig "recovery" dict $c }}
+{{- $arc := $r.archive | default dict }}
+{{- if and $r.enabled $arc.enabled }}
+{{- $os := dig "backup" "objectStore" dict $c }}
+{{- $sb := $os.scheduledBackup | default dict }}
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ printf "%s-objectstore" $r.clusterName }}
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+spec:
+  schedule: {{ $sb.schedule | default "0 0 2 * * *" | quote }}
+  immediate: {{ if hasKey $sb "immediate" }}{{ $sb.immediate }}{{ else }}true{{ end }}
+  backupOwnerReference: {{ $sb.backupOwnerReference | default "self" }}
+  method: plugin
+  cluster:
+    name: {{ $r.clusterName }}
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+{{- end }}

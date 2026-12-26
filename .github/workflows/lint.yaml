@@ -177,6 +177,12 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-resources.py
 
+      # the ordinary refusals no other gate provokes: each names its key, and its entry number where it has one.
+      - name: Gate the ordinary refusals (hack/check-refusals.py)
+        run: |
+          set -euo pipefail
+          python3 hack/check-refusals.py
+
       - name: Gate values.schema.json (no `required` key that values.yaml defaults)
         run: |
           set -euo pipefail

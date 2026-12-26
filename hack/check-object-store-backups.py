@@ -32,6 +32,13 @@
    MUTATION CONTROLS: a chart whose recovery Cluster ignores the store, and one whose store renders a retentionPolicy, are
    each caught by the same checks.
 
+7. SCHEDULE OF THE RESTORED DATABASE (recovery.archive.enabled). With recovery.enabled and archive.enabled ONE extra ScheduledBackup
+   <recovery clusterName>-objectstore (method plugin, the main's schedule/immediate/owner settings, cluster = the recovery Cluster);
+   without archive, or without recovery, nothing extra (the render is byte-identical to BASE_TAG apart from that one document). After
+   the promotion (clusterName = the restored name, recovery off) the main template renders the SAME document: same name, labels and
+   spec, exactly one ScheduledBackup for the cluster, so Helm takes it over and nothing is doubled. A backup.objectStore.serverName
+   changes neither the recovery Cluster's own folder nor the schedule. MUTATION CONTROL: a chart that names it differently is caught.
+
 Usage: hack/check-object-store-backups.py [BASE_TAG]   (repo root; needs helm, git, pyyaml; tags fetched)
 """
 import copy, os, shutil, subprocess, sys, tempfile
@@ -125,6 +132,65 @@ def keys_absent(work, chart):
     return dst
 
 
+SB_SRC = "# Source: keycloak/templates/scheduledbackup-recovery-cnpg.yaml"
+
+
+def without_recovery_schedule(text):
+    """The render minus the one document of templates/scheduledbackup-recovery-cnpg.yaml."""
+    parts = text.split("\n---\n")
+    return "\n---\n".join(p for p in parts if SB_SRC not in p)
+
+
+def check_schedule(chart, label):
+    """The restored database's schedule checks; returns the list of problems (used for the chart and for the mutant)."""
+    bad = []
+    RA = [*S3, *REC, "--set", R + "archive.enabled=true"]
+    rc, t, err = render(chart, *RA)
+    if rc:
+        return [f"{label}: render failed: {err[:200]}"]
+    sbs = [x for x in docs(t) if x["kind"] == "ScheduledBackup"]
+    if sorted(x["metadata"]["name"] for x in sbs) != ["keycloak-db-objectstore", "keycloak-db-restored-objectstore"]:
+        bad.append(f"{label}: ScheduledBackups are {[x['metadata']['name'] for x in sbs]}, want the main's and keycloak-db-restored-objectstore")
+        return bad
+    main = next(x for x in sbs if x["metadata"]["name"] == "keycloak-db-objectstore")
+    rec = next(x for x in sbs if x["metadata"]["name"] == "keycloak-db-restored-objectstore")
+    if rec["spec"]["cluster"]["name"] != "keycloak-db-restored" or rec["spec"]["method"] != "plugin" or rec["spec"]["pluginConfiguration"]["name"] != "barman-cloud.cloudnative-pg.io":
+        bad.append(f"{label}: the recovery schedule does not belong to the recovery Cluster with method plugin: {rec['spec']}")
+    m2 = copy.deepcopy(main["spec"]); m2["cluster"]["name"] = "keycloak-db-restored"
+    if rec["spec"] != m2:
+        bad.append(f"{label}: the recovery schedule's settings differ from the main's: {rec['spec']} vs {main['spec']}")
+    if (rec["metadata"].get("annotations") or {}) != (main["metadata"].get("annotations") or {}):
+        bad.append(f"{label}: annotations differ from the main's schedule")
+    # the main's schedule settings are taken over, not copied from defaults
+    SBV = ["--set", P + "scheduledBackup.schedule=0 30 3 * * *", "--set", P + "scheduledBackup.immediate=false", "--set", P + "scheduledBackup.backupOwnerReference=none"]
+    rc, t2, err = render(chart, *RA, *SBV)
+    r2 = [x for x in docs(t2) if x["kind"] == "ScheduledBackup" and x["metadata"]["name"] == "keycloak-db-restored-objectstore"] if rc == 0 else []
+    if not r2 or r2[0]["spec"]["schedule"] != "0 30 3 * * *" or r2[0]["spec"]["immediate"] is not False or r2[0]["spec"]["backupOwnerReference"] != "none":
+        bad.append(f"{label}: scheduledBackup settings did not reach the recovery schedule: {err[:120]} {r2[0]['spec'] if r2 else ''}")
+    # nothing without archive, and nothing without recovery
+    for lab, extra in (("recovery without archive", [*S3, *REC]), ("archive without recovery", [*S3, "--set", R + "archive.enabled=true"])):
+        rc, t3, err = render(chart, *extra)
+        n = [x["metadata"]["name"] for x in docs(t3) if x["kind"] == "ScheduledBackup"] if rc == 0 else None
+        if n != ["keycloak-db-objectstore"]:
+            bad.append(f"{label}: {lab}: ScheduledBackups are {n} {err[:100]}, want only the main's")
+    # the promotion: the main template renders the SAME document, and exactly one for that cluster
+    PROMO = [*S3, "--set", "db.cloudnativepg.clusterName=keycloak-db-restored", "--set", R + "enabled=false"]
+    rc, t4, err = render(chart, *PROMO)
+    p = [x for x in docs(t4) if x["kind"] == "ScheduledBackup"] if rc == 0 else []
+    if len(p) != 1:
+        bad.append(f"{label}: after the promotion there are {len(p)} ScheduledBackups, want exactly one: {err[:120]}")
+    elif p[0] != rec:
+        bad.append(f"{label}: the promoted main's ScheduledBackup is not the recovery schedule's document (name/labels/spec differ): {p[0]['metadata']['name']}")
+    # a serverName of the main does not change the recovery Cluster's own folder or the schedule
+    rc, t5, err = render(chart, *RA, "--set", P + "serverName=folder-x")
+    d5 = docs(t5) if rc == 0 else []
+    rc5 = find(d5, "Cluster", "keycloak-db-restored")
+    r5 = [x for x in d5 if x["kind"] == "ScheduledBackup" and x["metadata"]["name"] == "keycloak-db-restored-objectstore"]
+    if not rc5 or rc5["spec"]["plugins"][0]["parameters"]["serverName"] != "keycloak-db-restored" or len(r5) != 1 or r5[0] != rec:
+        bad.append(f"{label}: a main serverName changed the recovery Cluster's folder or schedule: {err[:120]}")
+    return bad
+
+
 def check_store(chart, label):
     """The recovery-only store checks; returns the list of problems (used for the chart and for the mutants)."""
     bad = []
@@ -202,7 +268,6 @@ try:
         "objectStore s3": S3,
         "passthroughs": [*S3, "--set", P + "sidecar.checksumsWhenRequired=true", "--set", P + "s3AddressingStyle=path"],
         "recovery": [*S3, *REC, "--set", R + "target.time=2026-01-01T12:00:00+00:00"],
-        "recovery + archive": [*S3, *REC, "--set", R + "archive.enabled=true"],
     }
     for label, extra in cases.items():
         rch, th, eh = render(chart, *extra)
@@ -211,6 +276,16 @@ try:
             errors.append(f"{label}: render failed head={eh[:100]} tag={eb[:100]}")
         elif th != tb:
             errors.append(f"{label}: differs from {tag}")
+    # recovery + archive: identical to the release apart from the ONE new document (the restored database's schedule)
+    label, extra = "recovery + archive", [*S3, *REC, "--set", R + "archive.enabled=true"]
+    rch, th, eh = render(chart, *extra)
+    rcb2, tb, eb = render(base, *extra)
+    if rch or rcb2:
+        errors.append(f"{label}: render failed head={eh[:100]} tag={eb[:100]}")
+    elif th == tb or SB_SRC not in th:
+        errors.append(f"{label}: the render has no new document of the restored database's schedule")
+    elif without_recovery_schedule(th) != tb:
+        errors.append(f"{label}: differs from {tag} by more than the one new ScheduledBackup document")
     rch, th, _ = render(chart, "--set", "db.cloudnativepg.instances=2")
     if rch or th == basetxt:
         errors.append("positive control (2): a changed value is not seen as different from the release's render")
@@ -508,6 +583,16 @@ try:
         if not check_store(mut, label):
             errors.append(f"mutation control ({label}): the store checks did not catch it")
         shutil.rmtree(mut)
+    # 7. the restored database's schedule, and its mutation control
+    errors.extend(check_schedule(chart, "schedule"))
+    mut = stamped(chart, str(work / "mutant-sb"))
+    p = Path(mut) / "templates" / "scheduledbackup-recovery-cnpg.yaml"
+    before = p.read_text(); p.write_text(before.replace('printf "%s-objectstore" $r.clusterName', 'printf "%s-schedule" $r.clusterName'))
+    if p.read_text() == before:
+        errors.append("mutation control (schedule name): the edit did not change the template")
+    if not check_schedule(mut, "schedule-mutant"):
+        errors.append("mutation control (schedule name): the schedule checks did not catch a differently named schedule")
+    shutil.rmtree(mut)
     # control: the valid renders are not refused
     for label, extra in (("objectStore", S3), ("recovery", [*S3, *REC]), ("externalSecret", [*ESBASE, *ESS3]), ("recovery-only store", [*REC, *STORE])):
         rc, _, _ = render(chart, *extra)

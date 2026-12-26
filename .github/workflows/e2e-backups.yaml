@@ -11,6 +11,7 @@ on:
       - "helm/keycloak/**"
       - "hack/e2e/backups.sh"
       - "hack/e2e/backups-copy.sh"
+      - "hack/e2e/backups-servername.sh"
       - "hack/e2e/s3tool.py"
       - "hack/e2e/lib.sh"
       - "hack/e2e/archiving-alert.sh"

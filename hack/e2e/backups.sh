@@ -147,9 +147,9 @@ sql $DB "select pg_switch_wal()" >/dev/null
 archived() { local last; last=$(sql $DB "select coalesce(last_archived_wal,'') from pg_stat_archiver"); [[ "$last" > "$W" || "$last" == "$W" ]]; }
 waitfor 60 archived && pass "WAL segment $W (holding row B) archived" || { sql $DB "select * from pg_stat_archiver"; die "WAL segment not archived"; }
 
-# recovery <name> [targetTime]
+# recovery <name> [targetTime] [object store] [serverName]  (default: the main's store and folder)
 recover() {
-  local name=$1 target=${2:-}
+  local name=$1 target=${2:-} store=${3:-$STORE} server=${4:-$DB}
   cat > "$WK/$name.yaml" <<YAML
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -171,8 +171,8 @@ $( [ -n "$target" ] && printf '      recoveryTarget:\n        targetTime: "%s"\n
       plugin:
         name: barman-cloud.cloudnative-pg.io
         parameters:
-          barmanObjectName: $STORE
-          serverName: $DB
+          barmanObjectName: $store
+          serverName: $server
 YAML
   kc apply -f "$WK/$name.yaml" >/dev/null
 }
@@ -229,6 +229,47 @@ kc -n "$NS" get cluster keycloak-db-restored -o jsonpath='{.spec.plugins[0].para
 kc_db() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.spec.db.host,.spec.db.usernameSecret.name,.spec.db.passwordSecret.name]|join(" ")'; }
 [ "$(kc_db)" = "$DB-rw $DB-app $DB-app" ] && pass "Keycloak CR serves the main cluster (serve: main)" || fail "Keycloak CR db is [$(kc_db)] with serve main"
 
+step "the restored database's own schedule of full backups (recovery.archive.enabled)"
+RSB=keycloak-db-restored-objectstore
+kc -n "$NS" get scheduledbackup.postgresql.cnpg.io $RSB >/dev/null 2>&1 && pass "ScheduledBackup $RSB rendered for the restored Cluster" || fail "no ScheduledBackup $RSB"
+MSB=$(kc -n "$NS" get scheduledbackup.postgresql.cnpg.io $STORE -o json | jq -c '.spec|{schedule,immediate,backupOwnerReference,method,plugin:.pluginConfiguration.name}')
+RSBS=$(kc -n "$NS" get scheduledbackup.postgresql.cnpg.io $RSB -o json | jq -c '.spec|{schedule,immediate,backupOwnerReference,method,plugin:.pluginConfiguration.name}')
+[ "$MSB" = "$RSBS" ] && pass "the restored Cluster's schedule has the main's settings ($RSBS)" || fail "schedules differ: main $MSB, restored $RSBS"
+[ "$(kc -n "$NS" get scheduledbackup.postgresql.cnpg.io $RSB -o jsonpath='{.spec.cluster.name}')" = keycloak-db-restored ] && pass "it belongs to the restored Cluster" || fail "wrong cluster in the restored Cluster's schedule"
+kc -n "$NS" get scheduledbackup.postgresql.cnpg.io -o json | jq -r '.items[]|"\(.metadata.name) -> \(.spec.cluster.name)"' | sed 's/^/EVIDENCE scheduledbackup /'
+restored_backups() { kc -n "$NS" get backup -o json | jq -r '[.items[]|select(.spec.cluster.name=="keycloak-db-restored" and .spec.method=="plugin")|"\(.metadata.name)=\(.status.phase // "none")"]|join(" ")'; }
+restored_done() { kc -n "$NS" get backup -o json | jq -e '[.items[]|select(.spec.cluster.name=="keycloak-db-restored" and .spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
+if waitfor 36 restored_done; then pass "the first full backup of the restored Cluster (made by the schedule, immediate) completed"
+else
+  fail "the first full backup of the restored Cluster did not complete in 3 min: $(restored_backups)"
+  kc -n "$NS" get backup -o json | jq -r '.items[]|select(.spec.cluster.name=="keycloak-db-restored")|"RECORD first backup \(.metadata.name): \(.status.phase) \(.status.error // "")"' | cut -c1-300
+  # keep the rest of the arm meaningful: take one by hand, which a person would do
+  printf 'apiVersion: postgresql.cnpg.io/v1\nkind: Backup\nmetadata:\n  name: keycloak-db-restored-by-hand\n  namespace: %s\nspec:\n  method: plugin\n  cluster:\n    name: keycloak-db-restored\n  pluginConfiguration:\n    name: barman-cloud.cloudnative-pg.io\n' "$NS" | kc apply -f - >/dev/null
+  waitfor 36 restored_done && pass "a base backup taken by hand completed" || die "no completed base backup of the restored Cluster"
+fi
+echo "EVIDENCE restored Cluster backups: $(restored_backups)"
+kc -n "$NS" get backup -o json | jq -r '.items[]|select(.spec.cluster.name=="keycloak-db-restored")|"RECORD (d) \(.metadata.name) \(.status.phase) started=\(.status.startedAt // "-") stopped=\(.status.stoppedAt // "-") \(.status.error // "")"' | cut -c1-300
+kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-restored -o json | jq -r '"RECORD (d) restored Cluster creation=\(.metadata.creationTimestamp); first backup of it created: see the Backup lines above"'
+
+step "point-in-time restore FROM the restored database's own backup"
+# rows C and D are written on the restored Cluster; the target lies between them; the base backup it restores from is the restored Cluster's own
+sql keycloak-db-restored "insert into pitr_marker(id) values ('C')" >/dev/null
+sleep 3
+T2=$(sql keycloak-db-restored "select to_char(now() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')")
+sleep 3
+sql keycloak-db-restored "insert into pitr_marker(id) values ('D')" >/dev/null
+echo "EVIDENCE own-backup target T2=$T2; restored Cluster rows: $(rows keycloak-db-restored)"
+W2=$(sql keycloak-db-restored "select pg_walfile_name(pg_current_wal_lsn())")
+sql keycloak-db-restored "select pg_switch_wal()" >/dev/null
+archived2() { local last; last=$(sql keycloak-db-restored "select coalesce(last_archived_wal,'') from pg_stat_archiver"); [[ "$last" > "$W2" || "$last" == "$W2" ]]; }
+waitfor 60 archived2 && pass "WAL segment $W2 (holding row D) archived by the restored Cluster" || die "the restored Cluster did not archive $W2"
+# its own folder: the second Cluster reads <restored>'s folder through the main's ObjectStore (the one it archives to now)
+recover keycloak-db-own "$T2" "$STORE" keycloak-db-restored
+waitfor 180 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-own --timeout=5s && pass "the cluster restored from the restored database's own backup is Ready" || { kc -n "$NS" get cluster,pods; die "own-backup restore not Ready"; }
+R=$(rows keycloak-db-own); echo "EVIDENCE own-backup restore rows (target $T2): [$R]"
+[ "$R" = "A,C" ] && pass "restore from the restored database's own backup: C present, D ABSENT (A from before)" || fail "own-backup restore rows are [$R], expected [A,C]"
+kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db-own --wait=true >/dev/null 2>&1
+
 step "serve: recovery, then back to main"
 printf 'db:\n  cloudnativepg:\n    serve: recovery\n' > "$WK/main-serve-rec.yaml"
 hm upgrade keycloak "$WK/keycloak" -n "$NS" "${MV[@]}" -f "$WK/main-serve-rec.yaml" > "$WK/kc-up2.log" 2>&1 || { tail -20 "$WK/kc-up2.log"; die "helm upgrade (serve recovery)"; }
@@ -241,6 +282,13 @@ hm upgrade keycloak "$WK/keycloak" -n "$NS" "${MV[@]}" -f "$WK/main-serve-main.y
 step "promote the restored cluster to the main (the documented procedure)"
 # One upgrade: the restored Cluster's name becomes db.cloudnativepg.clusterName, recovery.* is switched off. The old main
 # drops out of the manifest and is KEPT (not deleted); the restored Cluster becomes the chart's main Cluster.
+# BEFORE: what must carry over unchanged. The schedule of the restored Cluster is the SAME object after the promotion (one uid), and
+# the plugin parameters of the Cluster change from the main's ObjectStore to its own (to measure: restart? archiving gap?).
+SB_UID0=$(kc -n "$NS" get scheduledbackup.postgresql.cnpg.io $RSB -o jsonpath='{.metadata.uid}')
+POD0=$(kc -n "$NS" get pod keycloak-db-restored-1 -o jsonpath='{.metadata.uid}'); PM0=$(sql keycloak-db-restored "select pg_postmaster_start_time()")
+RESTART0=$(kc -n "$NS" get pod keycloak-db-restored-1 -o jsonpath='{.status.containerStatuses[?(@.name=="postgres")].restartCount}')
+ARCHCNT0=$(sql keycloak-db-restored "select archived_count from pg_stat_archiver")
+echo "EVIDENCE before the promotion: schedule uid $SB_UID0; plugin parameters $(kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-restored -o jsonpath='{.spec.plugins[0].parameters}'); archived_count $ARCHCNT0"
 cat > "$WK/main-promote.yaml" <<YAML
 db:
   cloudnativepg:
@@ -255,12 +303,35 @@ hm upgrade keycloak "$WK/keycloak" -n "$NS" "${MV[@]}" -f "$WK/main-promote.yaml
   && pass "helm upgrade: clusterName=keycloak-db-restored, recovery off" || { tail -20 "$WK/kc-up4.log"; fail "promotion upgrade"; }
 waitfor 120 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "promoted Cluster Ready" || { kc -n "$NS" get cluster,pods; fail "promoted Cluster not Ready"; }
 R=$(rows keycloak-db-restored); echo "EVIDENCE promoted cluster rows: [$R]"
-[ "$R" = "A" ] && pass "promoted Cluster holds the restored data [A]" || fail "promoted rows are [$R]"
+[ "$R" = "A,C,D" ] && pass "promoted Cluster holds the restored data and the rows written to it since [A,C,D]" || fail "promoted rows are [$R], expected [A,C,D]"
 [ "$(kc_db)" = "keycloak-db-restored-rw keycloak-db-restored-app keycloak-db-restored-app" ] && pass "Keycloak CR serves the promoted cluster as the main" || fail "after promotion the Keycloak CR db is [$(kc_db)]"
 kc -n "$NS" get cluster.postgresql.cnpg.io $DB >/dev/null 2>&1 && pass "the old main Cluster was kept" || fail "the old main Cluster was deleted by the promotion"
 waitfor 60 kc -n "$NS" wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/keycloak-db-restored --timeout=5s && pass "promoted Cluster archives to the new ObjectStore" || fail "promoted Cluster not archiving"
 promoted_backup() { kc -n "$NS" get backup -o json | jq -e '[.items[]|select(.spec.cluster.name=="keycloak-db-restored" and .spec.method=="plugin" and .status.phase=="completed")]|length>0'; }
-waitfor 120 promoted_backup && pass "promoted Cluster has its own completed base backup" || { kc -n "$NS" get backup -o wide; fail "no completed base backup of the promoted Cluster"; }
+waitfor 120 promoted_backup && pass "promoted Cluster has a completed base backup (the one of the recovery phase: same folder, nothing new needed)" || { kc -n "$NS" get backup -o wide; fail "no completed base backup of the promoted Cluster"; }
+# the schedule is taken over, not doubled; the old main drops out of the manifest and loses its schedule (documented)
+[ "$(kc -n "$NS" get scheduledbackup.postgresql.cnpg.io -o json | jq '[.items[]|select(.spec.cluster.name=="keycloak-db-restored")]|length')" = 1 ] && pass "exactly ONE ScheduledBackup for the promoted Cluster" || fail "ScheduledBackups of the promoted Cluster: $(kc -n "$NS" get scheduledbackup.postgresql.cnpg.io -o json | jq -c '[.items[]|{n:.metadata.name,c:.spec.cluster.name}]')"
+[ "$(kc -n "$NS" get scheduledbackup.postgresql.cnpg.io $RSB -o jsonpath='{.metadata.uid}')" = "$SB_UID0" ] && pass "it is the SAME object as before the promotion (same uid, taken over, not recreated)" || fail "the schedule was recreated by the promotion (uid changed)"
+kc -n "$NS" get scheduledbackup.postgresql.cnpg.io $STORE >/dev/null 2>&1 && fail "the old main's ScheduledBackup still exists" || pass "the old main's ScheduledBackup is gone (it is not scheduled any more)"
+echo "EVIDENCE after the promotion: plugin parameters $(kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-restored -o jsonpath='{.spec.plugins[0].parameters}')"
+[ "$(kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-restored -o jsonpath='{.spec.plugins[0].parameters.barmanObjectName}')" = keycloak-db-restored-objectstore ] && pass "the promoted Cluster archives through its own ObjectStore" || fail "barmanObjectName after the promotion is not keycloak-db-restored-objectstore"
+# (c) what the switch of the ObjectStore did to the running archive
+echo "RECORD (c) pod uid: $POD0 -> $(kc -n "$NS" get pod keycloak-db-restored-1 -o jsonpath='{.metadata.uid}'); postmaster start: $PM0 -> $(sql keycloak-db-restored "select pg_postmaster_start_time()"); postgres restartCount: $RESTART0 -> $(kc -n "$NS" get pod keycloak-db-restored-1 -o jsonpath='{.status.containerStatuses[?(@.name=="postgres")].restartCount}')"
+sql keycloak-db-restored "insert into pitr_marker(id) values ('F')" >/dev/null
+sleep 3
+T3=$(sql keycloak-db-restored "select to_char(now() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')")
+sleep 3
+sql keycloak-db-restored "insert into pitr_marker(id) values ('G')" >/dev/null
+W3=$(sql keycloak-db-restored "select pg_walfile_name(pg_current_wal_lsn())"); sql keycloak-db-restored "select pg_switch_wal()" >/dev/null
+archived3() { local last; last=$(sql keycloak-db-restored "select coalesce(last_archived_wal,'') from pg_stat_archiver"); [[ "$last" > "$W3" || "$last" == "$W3" ]]; }
+waitfor 60 archived3 && pass "after the switch of the ObjectStore the WAL holding rows F and G is archived" || fail "WAL $W3 not archived after the promotion"
+echo "RECORD (c) archived_count: $ARCHCNT0 -> $(sql keycloak-db-restored "select archived_count from pg_stat_archiver"); failed_count $(sql keycloak-db-restored "select failed_count from pg_stat_archiver"); ContinuousArchiving=$(kc -n "$NS" get cluster.postgresql.cnpg.io keycloak-db-restored -o json | jq -r '[.status.conditions[]?|select(.type=="ContinuousArchiving")|.status]|first // "none"')"
+# a restore across the switch: base backup and WAL from before it, WAL from after it, all in one folder, read through the NEW ObjectStore
+recover keycloak-db-across "$T3" keycloak-db-restored-objectstore keycloak-db-restored
+waitfor 180 kc -n "$NS" wait --for=condition=Ready cluster.postgresql.cnpg.io/keycloak-db-across --timeout=5s && pass "restore across the ObjectStore switch is Ready" || { kc -n "$NS" get cluster,pods; fail "restore across the switch not Ready"; }
+R=$(rows keycloak-db-across); echo "EVIDENCE restore across the switch rows (target $T3): [$R]"
+[ "$R" = "A,C,D,F" ] && pass "restore across the switch: rows from before (C, D) and after (F) it are there, G ABSENT" || fail "restore across the switch rows are [$R], expected [A,C,D,F]"
+kc -n "$NS" delete cluster.postgresql.cnpg.io keycloak-db-across --wait=true >/dev/null 2>&1
 
 step "keep: helm uninstall must not delete either Cluster or its PVC"
 hm uninstall keycloak -n "$NS" > "$WK/kc-un.log" 2>&1 && pass "helm uninstall" || { tail "$WK/kc-un.log"; fail "helm uninstall"; }
@@ -588,6 +659,7 @@ fi
 
 # B1 move the destination on a live cluster, B2 restore from a copy in another bucket (recovery.source.store)
 . "$ROOT/hack/e2e/backups-copy.sh"
+. "$ROOT/hack/e2e/backups-servername.sh"
 source "$ROOT/hack/e2e/archiving-alert.sh"
 arm_archiving_alert
 
