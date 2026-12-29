@@ -7,7 +7,7 @@ type: application
 version: CHART_VERSION
 appVersion: "26.0"
 home: https://www.keycloak.org/operator/installation
-icon: https://raw.githubusercontent.com/cncf/artwork/master/projects/keycloak/icon/color/keycloak-icon-color.svg
+icon: https://raw.githubusercontent.com/krateo-blueprints/krateo-keycloak-blueprint/8885dbcd2d723688b8b1fd70038fb6cbe2adaf59/docs/icons/keycloak.svg
 keywords:
   - keycloak
   - identity
