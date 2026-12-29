@@ -2,7 +2,7 @@
 """CI gate: the opt-in alerts on the object-store WAL archiving (templates/alert-archiving.yaml).
 
 1. OFF IS A NO-OP. Against the last released tag (BASE_TAG, default 0.10.0) the default render, the objectStore render and the
-   externalSecret render are byte-identical, and so are the same renders with the whole `alerts` key ABSENT from values (what an
+   externalSecret render are the same objects, and so are the same renders with the whole `alerts` key ABSENT from values (what an
    upgrade with --reuse-values from a release without it gives). POSITIVE CONTROLS: the alerts-on render differs from the release's;
    a render with one value changed (instances=99) is NOT accepted as identical.
 2. RENDERS. Exactly two Alerts (observability.krateo.io/v1alpha1) in the release namespace, named after the Cluster: the failures
@@ -20,6 +20,8 @@ Usage: hack/check-archiving-alert.py [BASE_TAG]   (repo root; needs helm, git, p
 import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
+
+from rendered import same
 
 API = "barmancloud.cnpg.io/v1/ObjectStore"
 PIN = ["--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
@@ -94,9 +96,9 @@ try:
         rca, ta, ea = render(absent, *extra, api=api)
         if rch or rcb or rca:
             errors.append(f"{label}: render failed head={eh[:100]} tag={eb[:100]} absent={ea[:100]}")
-        elif th != tb:
+        elif not same(th, tb):
             errors.append(f"{label}: differs from {tag}")
-        elif ta != tb:
+        elif not same(ta, tb):
             errors.append(f"{label}: with the alerts key absent differs from {tag}")
         if rch == 0 and "kind: Alert" in th:
             errors.append(f"{label}: an Alert rendered with alerts off")
@@ -104,10 +106,10 @@ try:
     rcb, tb, _ = render(base, *S3)
     if rch:
         sys.exit(f"::error::alerts render failed: {eh[:300]}")
-    if on == tb:
+    if same(on, tb):
         errors.append("positive control (1): the alerts-on render equals the release's render")
     rch, mut, _ = render(chart, *S3, "--set", "db.cloudnativepg.instances=99")
-    if rch or mut == tb:
+    if rch or same(mut, tb):
         errors.append("mutation control (1): a changed value is accepted as identical to the release's render")
 
     # 2. renders

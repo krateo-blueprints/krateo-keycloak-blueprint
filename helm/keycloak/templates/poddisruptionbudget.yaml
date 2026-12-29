@@ -5,7 +5,7 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ .Values.keycloak.name }}
+  name: {{ .Values.keycloak.name | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
 spec:
@@ -15,6 +15,6 @@ spec:
     matchLabels:
       app: keycloak
       app.kubernetes.io/managed-by: keycloak-operator
-      app.kubernetes.io/instance: {{ .Values.keycloak.name }}
+      app.kubernetes.io/instance: {{ .Values.keycloak.name | quote }}
       app.kubernetes.io/component: server
 {{- end }}

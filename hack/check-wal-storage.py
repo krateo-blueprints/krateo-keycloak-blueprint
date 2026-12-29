@@ -15,6 +15,8 @@ import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
 
+from rendered import same
+
 CHART = Path("helm/keycloak")
 W = "db.cloudnativepg.walStorage."
 API = ["--api-versions", "barmancloud.cnpg.io/v1/ObjectStore"]
@@ -99,10 +101,10 @@ try:
         po, pn = helm(old), helm(cur)
         if po[0] or pn[0]:
             errors.append(f"default vs origin/main: render failed {po[2][:100]} {pn[2][:100]}")
-        elif po[1] != pn[1]:
+        elif not same(po[1], pn[1]):
             print("::notice::the default render differs from origin/main (a wanted default change is allowed; the hard check is that no walStorage appears)")
         else:
-            print(f"default render byte-identical to origin/main ({len(pn[1])} bytes)")
+            print(f"default render: the same objects as origin/main ({len(pn[1])} bytes)")
     else:
         print("::notice::origin/main not available here; the comparison with it was skipped")
 

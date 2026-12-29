@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-29 — 0.20.1: text fields are checked and quoted
+
+**keycloak**: text fields are checked and quoted: names and Secret keys have a pattern and a maximum length in `values.schema.json`, and the templates quote them. The rendered objects are unchanged. `keycloak.http.certificate.extraDnsNames` now takes a wildcard name (`*.example.com`). The gates that compare a render with a release or with `origin/main` compare the objects, not the text (`hack/rendered.py`).
+
 ## 2026-12-26 — 0.20.0: a schedule of full backups for the restored database
 
 **keycloak**: with `db.cloudnativepg.recovery.enabled` and `db.cloudnativepg.recovery.archive.enabled` the chart now also renders a `ScheduledBackup` named `<recovery clusterName>-objectstore` for the restored Cluster (method `plugin`, the settings of `backup.objectStore.scheduledBackup`). No new key. Without `recovery.archive.enabled` (the default) the render is byte for byte the same as 0.19.0, and with it the only difference is that one document. After the promotion of the restored Cluster (`clusterName` set to its name) the main template renders the same object: it is taken over, not doubled. The README now says, as numbered steps, what the promotion needs: set `backup.objectStore.serverName` to the folder the restored database already uses (or leave both empty), and that the old main loses its schedule. Checked by `hack/check-object-store-backups.py` (lint) and the `e2e-backups` workflow (schedule, first full backup, point-in-time restore from the restored database's own backup, promotion without a second schedule, and the case of a serverName left unchanged).

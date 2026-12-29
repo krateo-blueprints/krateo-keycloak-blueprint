@@ -2,7 +2,7 @@
 """CI gate for keycloak.truststores: private certificate authorities for Keycloak's outgoing connections (spec.truststores).
 
   off      the default, an empty list and the whole key ABSENT (an upgrade with --reuse-values from an older release) render no
-           spec.truststores, and the default render is byte-identical to the one of origin/main when that is available
+           spec.truststores, and the default render has the same objects as the one of origin/main when that is available
            (otherwise a ::notice::, never a failure).
   on       a Secret and a ConfigMap entry reach spec.truststores.<name> exactly (optional kept when set, absent when not); an
            entry named like its source and one named differently both work.
@@ -15,6 +15,8 @@ Usage: hack/check-truststores.py   (from the repo root; needs helm, git and pyya
 import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
+
+from rendered import same
 
 CHART = Path("helm/keycloak")
 T = "keycloak.truststores"
@@ -114,7 +116,7 @@ try:
         rcb, btxt, errb = helm(b)
         if rcb:
             errors.append(f"origin/main render failed: {errb.strip()[:200]}")
-        elif btxt != default:
+        elif not same(btxt, default):
             errors.append("the default render differs from origin/main")
     else:
         print("::notice::origin/main is not available: the default render was not compared with it")

@@ -124,7 +124,7 @@ def wiring():
     if len(lookups) < len(KEYS):
         return [f"secrets.yaml performs {len(lookups)} lookup(s); expected one per bootstrap credential ({len(KEYS)})"]
     for found_var, name_var in lookups:
-        if not re.search(r"name:\s*\{\{\s*\$" + name_var + r"\s*\}\}", s):
+        if not re.search(r"name:\s*\{\{\s*\$" + name_var + r"\s*(\|\s*quote\s*)?\}\}", s):
             errors.append(f"metadata.name is not the same variable ${name_var} its lookup uses")
         call = re.search(r'\$(\w+)\s*:=\s*include\s+"' + re.escape(HELPER) + r'"\s+\(list\s+\$' + found_var + r'\s+"([^"]+)"', s)
         if not call:

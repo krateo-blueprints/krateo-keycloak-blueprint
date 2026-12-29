@@ -3,7 +3,7 @@
 
 An entry takes exactly one of value or secret, so a sensitive option is never in the values in clear text.
 
-  unchanged  the default render, and a render with only `value` entries (one of them an empty string), are byte-identical to origin/main
+  unchanged  the default render, and a render with only `value` entries (one of them an empty string), are the same objects as on origin/main
              when that is available (otherwise a ::notice::, never a failure).
   value      an entry with an empty string as value stays valid and reaches the CR as value "".
   secret     an entry with secret {name, key} reaches spec.additionalOptions unchanged, with no value key.
@@ -18,6 +18,8 @@ Usage: hack/check-additional-options.py   (from the repo root; needs helm, git a
 import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
+
+from rendered import same
 
 CHART = Path("helm/keycloak")
 BASE = ["--set", "keycloak.image=ghcr.io/krateo-blueprints/krateo-keycloak:pinned-for-this-gate", "--set", "keycloak.ingress.enabled=false", "--set", "bootstrapAdmin.secret.password=pinned",
@@ -89,7 +91,7 @@ try:
             rcc, ctxt, _ = helm(cur, opts)
             if rcb or rcc:
                 errors.append(f"{label}: a render failed: {errb.strip()[:200]}")
-            elif btxt != ctxt:
+            elif not same(btxt, ctxt):
                 errors.append(f"the {label} render differs from origin/main")
     else:
         print("::notice::origin/main is not available: the renders were not compared with it")

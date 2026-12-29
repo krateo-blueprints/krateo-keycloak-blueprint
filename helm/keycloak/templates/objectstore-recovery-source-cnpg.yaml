@@ -47,7 +47,7 @@ Credential validation is the same as the archiving ObjectStore's (keycloak.objec
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
-  name: {{ $name }}
+  name: {{ $name | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
   annotations:
@@ -95,7 +95,7 @@ spec:
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: {{ $esName }}
+  name: {{ $esName | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
   annotations:
@@ -107,7 +107,7 @@ spec:
     kind: {{ $es.secretStoreRef.kind | default "ClusterSecretStore" }}
     name: {{ $es.secretStoreRef.name | quote }}
   target:
-    name: {{ $esName }}
+    name: {{ $esName | quote }}
     creationPolicy: Owner
   data:
     {{- $pairs := list }}
