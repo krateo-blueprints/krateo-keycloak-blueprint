@@ -49,8 +49,7 @@ spec:
     headers: {{ . | quote }}
   {{- end }}
   {{- with include "keycloak.networkPolicy" . }}
-  networkPolicy:
-    {{- . | nindent 4 }}
+  networkPolicy: {{ . }}
   {{- end }}
   {{- if or .Values.bootstrapAdmin.enabled .Values.bootstrapAdmin.service.enabled }}
   bootstrapAdmin:
@@ -121,12 +120,10 @@ spec:
   {{- end }}
   {{- end }}
   {{- with .Values.keycloak.startupProbe }}
-  startupProbe:
-    {{- include "keycloak.yaml" (dict "key" "keycloak.startupProbe" "value" .) | nindent 4 }}
+  startupProbe: {{ include "keycloak.yaml" (dict "key" "keycloak.startupProbe" "value" .) }}
   {{- end }}
   {{- with $opts }}
-  additionalOptions:
-    {{- include "keycloak.yaml" (dict "key" "keycloak.additionalOptions" "value" .) | nindent 4 }}
+  additionalOptions: {{ include "keycloak.yaml" (dict "key" "keycloak.additionalOptions" "value" .) }}
   {{- end }}
   {{- $ts := .Values.keycloak.truststores | default list }}
   {{- if $ts }}
@@ -175,12 +172,10 @@ spec:
     {{- end }}
   {{- end }}
   {{- with .Values.keycloak.resources }}
-  resources:
-    {{- include "keycloak.yaml" (dict "key" "keycloak.resources" "value" .) | nindent 4 }}
+  resources: {{ include "keycloak.yaml" (dict "key" "keycloak.resources" "value" .) }}
   {{- end }}
   {{- with .Values.keycloak.scheduling }}
-  scheduling:
-    {{- include "keycloak.yaml" (dict "key" "keycloak.scheduling" "value" .) | nindent 4 }}
+  scheduling: {{ include "keycloak.yaml" (dict "key" "keycloak.scheduling" "value" .) }}
   {{- end }}
   {{- $upd := .Values.keycloak.update | default dict }}
   {{- $strategy := $upd.strategy | default "" }}

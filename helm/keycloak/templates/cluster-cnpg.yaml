@@ -24,8 +24,7 @@ spec:
   {{- /* Opt-in resource requests and limits of the database pod (CNPG spec.resources), read with dig so an upgrade with
        --reuse-values from a release without the key renders unchanged. */ -}}
   {{- with dig "resources" dict .Values.db.cloudnativepg }}
-  resources:
-    {{- include "keycloak.yaml" (dict "key" "db.cloudnativepg.resources" "value" .) | nindent 4 }}
+  resources: {{ include "keycloak.yaml" (dict "key" "db.cloudnativepg.resources" "value" .) }}
   {{- end }}
   {{- with .Values.db.cloudnativepg.imageName }}
   imageName: {{ . | quote }}

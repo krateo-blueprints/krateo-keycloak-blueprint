@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """CI gate: every value the chart writes as a block of YAML arrives whole or stops the render.
 
-  whole    with ordinary text each value reaches its object exactly as given.
+  whole    with ordinary text, and with a text of several lines (also ended by U+2028 and U+2029), each value reaches its object exactly as given, and
+           the rest of the object stays as it is.
   refusal  with a control character in its text each value stops the render, naming its key (the schema is skipped, so the template is
            what is tested). For keycloak.networkPolicy the text is tried in every place that takes one.
   accepted with the schema on: label values may be empty, label keys may have a prefix, IPv4 and IPv6 ranges.
@@ -15,7 +16,8 @@ from pathlib import Path
 import yaml
 
 CHART = Path(sys.argv[1] if len(sys.argv) > 1 else "helm/keycloak")
-CONTROL = ["\x7f", "\x80"]
+CONTROL = ["\x7f", "\x80", "\x85"]  # YAML loses the first two and turns the third into a space
+LINES = "x\ny\u2028other: 1\n- z: '2'\u2029#\"end"  # an ordinary line end, then the ones only YAML knows
 errors = []
 
 
@@ -77,7 +79,7 @@ with tempfile.TemporaryDirectory() as work:
 
     def render(values, schema):
         f = Path(work, "values.yaml")
-        f.write_text(json.dumps(values))
+        f.write_text(json.dumps(values))  # ASCII: every other character is an escape
         p = subprocess.run(["helm", "template", "r", str(chart), "-n", "example", "-f", str(f), *([] if schema else ["--skip-schema-validation"])],
                            capture_output=True, text=True)
         return p.returncode, p.stdout, p.stderr
@@ -85,9 +87,14 @@ with tempfile.TemporaryDirectory() as work:
     def arrives(label, key, value, schema):
         kind, field, _ = KEYS[key]
         rc, out, err = render(nested(key, value), schema)
-        got = [d["spec"].get(field) for d in yaml.safe_load_all(out) if d and d.get("kind") == kind] if rc == 0 else []
+        try:
+            specs = [d["spec"] for d in yaml.safe_load_all(out) if d and d.get("kind") == kind] if rc == 0 else []
+        except yaml.YAMLError as e:
+            specs, err = [], str(e)
+        got = [s.get(field) for s in specs]
         if got != [value]:
             errors.append(f"whole: {label}: {key} is not what was given: {got} {err.strip()[:200]}")
+        return [sorted(s) for s in specs]
 
     def stops(label, key, value):
         rc, _, err = render(nested(key, value), False)
@@ -95,7 +102,9 @@ with tempfile.TemporaryDirectory() as work:
             errors.append(f"refusal: {label}: expected the render to stop naming {key}, got rc={rc} {err.strip()[:200]}")
 
     for key, (_, _, value) in KEYS.items():
-        arrives("ordinary text", key, value("abc"), False)
+        plain = arrives("ordinary text", key, value("abc"), False)
+        if arrives("several lines", key, value(LINES), False) != plain:
+            errors.append(f"whole: several lines: {key} changes the other fields of the object")
         for c in CONTROL:
             stops(f"{key} with {c!r}", key, value("a" + c + "b"))
     for place, value in PLACES.items():

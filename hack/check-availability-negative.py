@@ -12,7 +12,7 @@ SRC = Path("helm/keycloak")
 MUTATIONS = (
     ("the budget no longer allows unhealthy pods to be evicted", "templates/poddisruptionbudget.yaml", "  unhealthyPodEvictionPolicy: AlwaysAllow\n", ""),
     ("the budget allows two pods down", "templates/poddisruptionbudget.yaml", "\n  maxUnavailable: 1\n", "\n  maxUnavailable: 2\n"),
-    ("scheduling is rendered under a wrong key", "templates/keycloak.yaml", "  scheduling:\n", "  schedulings:\n"),
+    ("scheduling is rendered under a wrong key", "templates/keycloak.yaml", "  scheduling: {{", "  schedulings: {{"),
     ("the update strategy is rendered under a wrong key", "templates/keycloak.yaml", "    strategy: {{ $strategy }}", "    stratagy: {{ $strategy }}"),
 )
 failed = []

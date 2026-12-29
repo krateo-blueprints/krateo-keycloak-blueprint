@@ -196,14 +196,15 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end }}
 {{- end -}}
 
-{{- /* keycloak.yaml -- a value as YAML, whole or not at all. toYaml returns an empty text when it cannot write a value, so a value that
-     is set but comes back empty stops the render, naming its key. Takes a dict: key (the path in the values) and value. */ -}}
+{{- /* keycloak.yaml -- a list or map as YAML on one line (JSON is YAML), whole and unchanged or not at all. YAML also ends a line at U+2028 and
+     U+2029, which toYaml leaves as they are and nindent does not indent; toJson writes them as escapes. A text that would be lost or changed
+     stops the render, naming its key. Takes a dict: key (the path in the values) and value. */ -}}
 {{- define "keycloak.yaml" -}}
-{{- $yaml := toYaml .value -}}
-{{- if and .value (not $yaml) -}}
+{{- $json := dict "value" .value | toJson -}}
+{{- if ne $json (dict "value" .value | toYaml | fromYaml | toJson) -}}
 {{- fail (printf "%s cannot be written as YAML: check its text for control characters" .key) -}}
 {{- end -}}
-{{- $yaml -}}
+{{- toJson .value -}}
 {{- end -}}
 
 {{- /* keycloak.networkPolicy -- the Keycloak CR's spec.networkPolicy from keycloak.networkPolicy (empty when nothing is restricted).
