@@ -53,7 +53,7 @@ JSON, field msg; the pods are the Cluster's instance pods; the collector must sh
 apiVersion: observability.krateo.io/v1alpha1
 kind: Alert
 metadata:
-  name: {{ $cluster }}-wal-archiving-failing
+  name: {{ printf "%s-wal-archiving-failing" $cluster | quote }}
   namespace: {{ $ns }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
@@ -70,7 +70,7 @@ spec:
 apiVersion: observability.krateo.io/v1alpha1
 kind: Alert
 metadata:
-  name: {{ $cluster }}-wal-archiving-stopped
+  name: {{ printf "%s-wal-archiving-stopped" $cluster | quote }}
   namespace: {{ $ns }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}

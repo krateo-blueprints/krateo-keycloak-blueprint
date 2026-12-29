@@ -18,7 +18,7 @@ with --reuse-values from a release without the keys renders nothing new.
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
 metadata:
-  name: {{ printf "%s-objectstore" $r.clusterName }}
+  name: {{ printf "%s-objectstore" $r.clusterName | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
 spec:
@@ -27,7 +27,7 @@ spec:
   backupOwnerReference: {{ $sb.backupOwnerReference | default "self" }}
   method: plugin
   cluster:
-    name: {{ $r.clusterName }}
+    name: {{ $r.clusterName | quote }}
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
 {{- end }}

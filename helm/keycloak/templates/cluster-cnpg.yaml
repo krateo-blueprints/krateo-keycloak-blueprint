@@ -11,7 +11,7 @@ CloudNativePG operator installed cluster-wide (see README).
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: {{ .Values.db.cloudnativepg.clusterName }}
+  name: {{ .Values.db.cloudnativepg.clusterName | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
   annotations:
@@ -24,8 +24,7 @@ spec:
   {{- /* Opt-in resource requests and limits of the database pod (CNPG spec.resources), read with dig so an upgrade with
        --reuse-values from a release without the key renders unchanged. */ -}}
   {{- with dig "resources" dict .Values.db.cloudnativepg }}
-  resources:
-    {{- toYaml . | nindent 4 }}
+  resources: {{ include "keycloak.yaml" (dict "key" "db.cloudnativepg.resources" "value" .) }}
   {{- end }}
   {{- with .Values.db.cloudnativepg.imageName }}
   imageName: {{ . | quote }}
@@ -55,13 +54,13 @@ spec:
     - name: barman-cloud.cloudnative-pg.io
       isWALArchiver: true
       parameters:
-        barmanObjectName: {{ .Values.db.cloudnativepg.clusterName }}-objectstore
+        barmanObjectName: {{ printf "%s-objectstore" .Values.db.cloudnativepg.clusterName | quote }}
         {{- with dig "backup" "objectStore" "serverName" "" .Values.db.cloudnativepg }}
         serverName: {{ . | quote }}
         {{- end }}
   {{- end }}
   bootstrap:
     initdb:
-      database: {{ .Values.db.database }}
-      owner: {{ .Values.db.cloudnativepg.owner }}
+      database: {{ .Values.db.database | quote }}
+      owner: {{ .Values.db.cloudnativepg.owner | quote }}
 {{- end }}

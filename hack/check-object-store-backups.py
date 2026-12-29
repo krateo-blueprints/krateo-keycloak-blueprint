@@ -6,7 +6,7 @@
    upgrade with --reuse-values from an older release gives). Also with recovery.* set but not enabled.
    POSITIVE CONTROL: the enabled render differs from the absent-keys render.
 2. IDENTICAL TO THE LAST RELEASE. Against the last released tag (BASE_TAG, default 0.9.0) every render with
-   externalSecret off is byte-identical: the default, objectStore enabled (s3), with recovery, with the checksum and
+   externalSecret off has the same objects: the default, objectStore enabled (s3), with recovery, with the checksum and
    addressing passthroughs. POSITIVE CONTROLS: a render with one value changed differs from the release's, and an
    ExternalSecret render differs from it.
 3. RENDERS. s3 and google variants; the checksum and addressing-style passthroughs; the recovery Cluster (bootstrap.recovery
@@ -24,7 +24,7 @@
    ObjectStore pointing at the Secret it produces; google variant; none when off.
 
 6. RECOVERY-ONLY STORE (recovery.source.store). Off = nothing rendered (also with the keys set but not enabled, and the whole
-   `store` key absent); the recovery renders without it stay byte-identical to BASE_TAG. On: ONE extra ObjectStore
+   `store` key absent); the recovery renders without it stay the same objects as BASE_TAG. On: ONE extra ObjectStore
    <cluster>-recovery-source (+ the ExternalSecret when asked), the recovery Cluster reads from it, the main ObjectStore,
    ScheduledBackup and Cluster are unchanged, the store has no retentionPolicy / wal / data / schedule, and no Cluster has it in
    spec.plugins (never archives). Refusals: without recovery.enabled, a conflicting explicit source.objectStore, no destination,
@@ -34,7 +34,7 @@
 
 7. SCHEDULE OF THE RESTORED DATABASE (recovery.archive.enabled). With recovery.enabled and archive.enabled ONE extra ScheduledBackup
    <recovery clusterName>-objectstore (method plugin, the main's schedule/immediate/owner settings, cluster = the recovery Cluster);
-   without archive, or without recovery, nothing extra (the render is byte-identical to BASE_TAG apart from that one document). After
+   without archive, or without recovery, nothing extra (the render has the same objects as BASE_TAG apart from that one document). After
    the promotion (clusterName = the restored name, recovery off) the main template renders the SAME document: same name, labels and
    spec, exactly one ScheduledBackup for the cluster, so Helm takes it over and nothing is doubled. A backup.objectStore.serverName
    changes neither the recovery Cluster's own folder nor the schedule. MUTATION CONTROL: a chart that names it differently is caught.
@@ -44,6 +44,8 @@ Usage: hack/check-object-store-backups.py [BASE_TAG]   (repo root; needs helm, g
 import copy, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
+
+from rendered import same
 
 API = "barmancloud.cnpg.io/v1/ObjectStore"
 ES_API = "external-secrets.io/v1/ExternalSecret"
@@ -262,7 +264,7 @@ try:
     if rcb:
         sys.exit(f"::error::render of tag {tag} failed: {errb[:200]}")
     _, head, _ = render(chart, api=False)
-    if head != basetxt:
+    if not same(head, basetxt):
         errors.append(f"the default render differs from {tag}")
     cases = {
         "objectStore s3": S3,
@@ -274,7 +276,7 @@ try:
         rcb2, tb, eb = render(base, *extra)
         if rch or rcb2:
             errors.append(f"{label}: render failed head={eh[:100]} tag={eb[:100]}")
-        elif th != tb:
+        elif not same(th, tb):
             errors.append(f"{label}: differs from {tag}")
     # recovery + archive: identical to the release apart from the ONE new document (the restored database's schedule)
     label, extra = "recovery + archive", [*S3, *REC, "--set", R + "archive.enabled=true"]
@@ -282,12 +284,12 @@ try:
     rcb2, tb, eb = render(base, *extra)
     if rch or rcb2:
         errors.append(f"{label}: render failed head={eh[:100]} tag={eb[:100]}")
-    elif th == tb or SB_SRC not in th:
+    elif same(th, tb) or SB_SRC not in th:
         errors.append(f"{label}: the render has no new document of the restored database's schedule")
-    elif without_recovery_schedule(th) != tb:
+    elif not same(without_recovery_schedule(th), tb):
         errors.append(f"{label}: differs from {tag} by more than the one new ScheduledBackup document")
     rch, th, _ = render(chart, "--set", "db.cloudnativepg.instances=2")
-    if rch or th == basetxt:
+    if rch or same(th, basetxt):
         errors.append("positive control (2): a changed value is not seen as different from the release's render")
     # 3. renders
     ds = docs(enabled)

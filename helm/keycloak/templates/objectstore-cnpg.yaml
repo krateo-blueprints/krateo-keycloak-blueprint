@@ -67,7 +67,7 @@ Credentials are Secret references ({name, key}) only. Exactly one kind (s3 or go
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
-  name: {{ $name }}
+  name: {{ $name | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
   annotations:
@@ -130,7 +130,7 @@ spec:
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
 metadata:
-  name: {{ $name }}
+  name: {{ $name | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
 spec:
@@ -139,7 +139,7 @@ spec:
   backupOwnerReference: {{ $sb.backupOwnerReference | default "self" }}
   method: plugin
   cluster:
-    name: {{ .Values.db.cloudnativepg.clusterName }}
+    name: {{ .Values.db.cloudnativepg.clusterName | quote }}
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
 {{- range $odb }}
@@ -149,7 +149,7 @@ spec:
 apiVersion: postgresql.cnpg.io/v1
 kind: Backup
 metadata:
-  name: {{ printf "%s-%s" $.Values.db.cloudnativepg.clusterName . }}
+  name: {{ printf "%s-%s" $.Values.db.cloudnativepg.clusterName . | quote }}
   labels:
     {{- include "keycloak.labels" $ | nindent 4 }}
   annotations:
@@ -157,7 +157,7 @@ metadata:
 spec:
   method: plugin
   cluster:
-    name: {{ $.Values.db.cloudnativepg.clusterName }}
+    name: {{ $.Values.db.cloudnativepg.clusterName | quote }}
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
 {{- end }}
@@ -166,7 +166,7 @@ spec:
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: {{ $esName }}
+  name: {{ $esName | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
   annotations:
@@ -179,7 +179,7 @@ spec:
     kind: {{ $es.secretStoreRef.kind | default "ClusterSecretStore" }}
     name: {{ $es.secretStoreRef.name | quote }}
   target:
-    name: {{ $esName }}
+    name: {{ $esName | quote }}
     creationPolicy: Owner
   data:
     {{- $pairs := list }}

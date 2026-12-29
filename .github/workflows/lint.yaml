@@ -53,6 +53,13 @@ jobs:
           find . -type f -name Chart.yaml -not -path '*/charts/*' -not -path './.git/*' \
             -exec sed -i "s/CHART_VERSION/0.0.0-ci/g" {} +
 
+      # Gating. Text fields: a value stays inside its field, or the schema refuses it (tests/text_fields_test.yaml).
+      - name: Install helm-unittest
+        run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1 --verify=false
+
+      - name: Chart unit tests (helm unittest)
+        run: helm unittest helm/keycloak
+
       # Gating, unlike the informational step below. The bootstrap admin password is generated on
       # first install and must be REUSED on every upgrade: a reuse arm that silently stops firing
       # rotates the Secret away from the live admin with a clean render and a clean apply.
@@ -176,6 +183,13 @@ jobs:
           set -euo pipefail
           python3 -m pip install --quiet pyyaml
           python3 hack/check-resources.py
+
+      # every value the chart writes as a block of YAML arrives whole or stops the render, naming its key.
+      - name: Gate the values written as YAML (hack/check-whole-values.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-whole-values.py
 
       # the ordinary refusals no other gate provokes: each names its key, and its entry number where it has one.
       - name: Gate the ordinary refusals (hack/check-refusals.py)

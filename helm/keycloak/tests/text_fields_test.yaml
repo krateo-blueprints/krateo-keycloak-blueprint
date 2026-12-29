@@ -1,0 +1,155 @@
+suite: text fields are checked and quoted
+release:
+  name: kc
+  namespace: keycloak-system
+tests:
+  - it: the schema checks names and keys
+    template: templates/keycloak.yaml
+    set:
+      keycloak.name: &text "x\"\n---\ny: 'z'"
+      keycloak.http.tlsSecretName: *text
+      keycloak.http.certificate.issuerRef.name: *text
+      db.vendor: *text
+      db.cloudnativepg.clusterName: *text
+      db.cloudnativepg.recovery.source.objectStore: *text
+      db.secret.name: *text
+      db.secret.usernameKey: *text
+      db.secret.passwordKey: *text
+      bootstrapAdmin.secret.name: *text
+      bootstrapAdmin.service.secret.name: *text
+    asserts:
+      - failedTemplate:
+          errorPattern: "/keycloak/name'"
+      - failedTemplate:
+          errorPattern: "/keycloak/http/tlsSecretName'"
+      - failedTemplate:
+          errorPattern: "/keycloak/http/certificate/issuerRef/name'"
+      - failedTemplate:
+          errorPattern: "/db/vendor'"
+      - failedTemplate:
+          errorPattern: "/db/cloudnativepg/clusterName'"
+      - failedTemplate:
+          errorPattern: "/db/cloudnativepg/recovery/source/objectStore'"
+      - failedTemplate:
+          errorPattern: "/db/secret/name'"
+      - failedTemplate:
+          errorPattern: "/db/secret/usernameKey'"
+      - failedTemplate:
+          errorPattern: "/db/secret/passwordKey'"
+      - failedTemplate:
+          errorPattern: "/bootstrapAdmin/secret/name'"
+      - failedTemplate:
+          errorPattern: "/bootstrapAdmin/service/secret/name'"
+
+  - it: names with dots and empty unused names are accepted
+    template: templates/keycloak.yaml
+    set:
+      keycloak.name: kc.one
+      db.provider: external
+      db.host: my-postgres
+      db.cloudnativepg.clusterName: ""
+      db.secret:
+        create: false
+        name: my.db
+        usernameKey: DB_USER
+        passwordKey: DB_PASS
+      bootstrapAdmin.enabled: false
+      bootstrapAdmin.secret.name: ""
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kc.one
+      - equal:
+          path: spec.db
+          value:
+            vendor: postgres
+            database: keycloak
+            host: my-postgres
+            port: 5432
+            usernameSecret:
+              name: my.db
+              key: DB_USER
+            passwordSecret:
+              name: my.db
+              key: DB_PASS
+
+  - it: the database name stays text in the Keycloak object
+    template: templates/keycloak.yaml
+    set:
+      db.database: "x\"\n---\ny: 'z'"
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.db.database
+          value: "x\"\n---\ny: 'z'"
+
+  - it: the database host stays text
+    template: templates/keycloak.yaml
+    set:
+      db.provider: external
+      db.secret.password: example
+      db.host: "x\"\n---\ny: 'z'"
+    asserts:
+      - equal:
+          path: spec.db.host
+          value: "x\"\n---\ny: 'z'"
+
+  - it: the database name and owner stay text in the Cluster
+    template: templates/cluster-cnpg.yaml
+    set:
+      db.database: "x\"\n---\ny: 'z'"
+      db.cloudnativepg.owner: "x\"\n---\ny: 'z'"
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.bootstrap.initdb
+          value:
+            database: "x\"\n---\ny: 'z'"
+            owner: "x\"\n---\ny: 'z'"
+
+  - it: the database name and owner stay text in the recovery Cluster
+    template: templates/cluster-recovery-cnpg.yaml
+    capabilities:
+      apiVersions:
+        - barmancloud.cnpg.io/v1/ObjectStore
+    set:
+      db.database: "x\"\n---\ny: 'z'"
+      db.cloudnativepg.owner: "x\"\n---\ny: 'z'"
+      db.cloudnativepg.recovery.enabled: true
+      db.cloudnativepg.recovery.clusterName: restored
+      db.cloudnativepg.recovery.imageName: example/postgresql:18
+      db.cloudnativepg.recovery.source.objectStore: my.store
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.bootstrap.recovery
+          value:
+            source: origin
+            database: "x\"\n---\ny: 'z'"
+            owner: "x\"\n---\ny: 'z'"
+      - equal:
+          path: spec.externalClusters[0].plugin.parameters.barmanObjectName
+          value: my.store
+
+  - it: the additional DNS names stay text, a wildcard too
+    template: templates/certificate.yaml
+    set:
+      keycloak.instances: 2
+      keycloak.http.tlsSecretName: kc-tls
+      keycloak.http.certificate.enabled: true
+      keycloak.http.certificate.extraDnsNames:
+        - "*.example.com"
+        - "x\"\n---\ny: 'z'"
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.dnsNames
+          value:
+            - keycloak-service.keycloak-system.svc
+            - keycloak-service.keycloak-system.svc.cluster.local
+            - "*.example.com"
+            - "x\"\n---\ny: 'z'"

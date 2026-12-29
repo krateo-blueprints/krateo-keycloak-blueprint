@@ -4,7 +4,7 @@
 Every renewal of Keycloak's serving certificate restarts Keycloak; with one instance that is a gap in sign-in, with two it is a
 rolling restart. So the render refuses the certificate with fewer than two instances unless the gap is accepted.
 
-  off       the certificate off (the default) renders byte-identical to origin/main when that is available (otherwise a ::notice::,
+  off       the certificate off (the default) renders the same objects as origin/main when that is available (otherwise a ::notice::,
             never a failure), for one and for two instances, and allowSingleInstance=true with the certificate off changes nothing.
   refusal   certificate on + one instance (explicit, default, and the key allowSingleInstance ABSENT, as after an upgrade with
             --reuse-values from an older release) fails the render, and the message names keycloak.instances, allowSingleInstance
@@ -18,6 +18,8 @@ Usage: hack/check-single-instance.py   (from the repo root; needs helm, git and 
 import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
+
+from rendered import same
 
 CHART = Path("helm/keycloak")
 C = "keycloak.http.certificate"
@@ -94,7 +96,7 @@ try:
             rcc, ctxt, _ = helm(cur, *extra)
             if rcb:
                 errors.append(f"origin/main render failed: {errb.strip()[:200]}")
-            elif btxt != ctxt:
+            elif not same(btxt, ctxt):
                 errors.append(f"the certificate-off render ({label}) differs from origin/main")
     else:
         print("::notice::origin/main is not available: the certificate-off render was not compared with it")

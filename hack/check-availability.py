@@ -2,7 +2,7 @@
 """CI gate for the availability keys of the Keycloak CR: keycloak.scheduling, keycloak.update, keycloak.podDisruptionBudget.
 
   scheduling   default, {} and the key ABSENT (an upgrade with --reuse-values from an older release) render no spec.scheduling and
-               the default render is byte-identical to origin/main when that is available (otherwise a ::notice::, never a
+               the default render has the same objects as origin/main when that is available (otherwise a ::notice::, never a
                failure); a value reaches spec.scheduling exactly (an empty list is passed through as given); the schema refuses an
                unknown key, a non-object affinity and a priorityClassName over 253 characters.
   control      the enabled renders differ from the default render (a gate that compared nothing would pass).
@@ -12,6 +12,8 @@ Usage: hack/check-availability.py   (from the repo root; needs helm, git and pyy
 import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
+
+from rendered import same
 
 import os
 CHART = Path(os.environ.get("CHART_DIR", "helm/keycloak"))
@@ -90,7 +92,7 @@ try:
         rcb, btxt, errb = helm(b)
         if rcb:
             errors.append(f"origin/main render failed: {errb.strip()[:200]}")
-        elif btxt != default:
+        elif not same(btxt, default):
             errors.append("the default render differs from origin/main")
     else:
         print("::notice::origin/main is not available: the default render was not compared with it")

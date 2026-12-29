@@ -1,7 +1,7 @@
 apiVersion: k8s.keycloak.org/v2alpha1
 kind: Keycloak
 metadata:
-  name: {{ .Values.keycloak.name }}
+  name: {{ .Values.keycloak.name | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
 spec:
@@ -11,26 +11,26 @@ spec:
   image: {{ . | quote }}
   {{- end }}
   db:
-    vendor: {{ .Values.db.vendor }}
-    database: {{ .Values.db.database }}
+    vendor: {{ .Values.db.vendor | quote }}
+    database: {{ .Values.db.database | quote }}
     {{- if eq .Values.db.provider "cloudnativepg" }}
-    host: {{ include "keycloak.dbCluster" . }}-rw
+    host: {{ printf "%s-rw" (include "keycloak.dbCluster" .) | quote }}
     port: 5432
     usernameSecret:
-      name: {{ include "keycloak.dbCluster" . }}-app
+      name: {{ printf "%s-app" (include "keycloak.dbCluster" .) | quote }}
       key: username
     passwordSecret:
-      name: {{ include "keycloak.dbCluster" . }}-app
+      name: {{ printf "%s-app" (include "keycloak.dbCluster" .) | quote }}
       key: password
     {{- else }}
-    host: {{ .Values.db.host }}
+    host: {{ .Values.db.host | quote }}
     port: {{ .Values.db.port }}
     usernameSecret:
-      name: {{ .Values.db.secret.name }}
-      key: {{ .Values.db.secret.usernameKey }}
+      name: {{ .Values.db.secret.name | quote }}
+      key: {{ .Values.db.secret.usernameKey | quote }}
     passwordSecret:
-      name: {{ .Values.db.secret.name }}
-      key: {{ .Values.db.secret.passwordKey }}
+      name: {{ .Values.db.secret.name | quote }}
+      key: {{ .Values.db.secret.passwordKey | quote }}
     {{- end }}
   http:
     httpEnabled: {{ .Values.keycloak.http.httpEnabled }}
@@ -49,18 +49,17 @@ spec:
     headers: {{ . | quote }}
   {{- end }}
   {{- with include "keycloak.networkPolicy" . }}
-  networkPolicy:
-    {{- . | nindent 4 }}
+  networkPolicy: {{ . }}
   {{- end }}
   {{- if or .Values.bootstrapAdmin.enabled .Values.bootstrapAdmin.service.enabled }}
   bootstrapAdmin:
     {{- if .Values.bootstrapAdmin.enabled }}
     user:
-      secret: {{ .Values.bootstrapAdmin.secret.name }}
+      secret: {{ .Values.bootstrapAdmin.secret.name | quote }}
     {{- end }}
     {{- if .Values.bootstrapAdmin.service.enabled }}
     service:
-      secret: {{ .Values.bootstrapAdmin.service.secret.name }}
+      secret: {{ .Values.bootstrapAdmin.service.secret.name | quote }}
     {{- end }}
   {{- end }}
   {{- $rp := .Values.keycloak.http.relativePath | default "" }}
@@ -121,12 +120,10 @@ spec:
   {{- end }}
   {{- end }}
   {{- with .Values.keycloak.startupProbe }}
-  startupProbe:
-    {{- toYaml . | nindent 4 }}
+  startupProbe: {{ include "keycloak.yaml" (dict "key" "keycloak.startupProbe" "value" .) }}
   {{- end }}
   {{- with $opts }}
-  additionalOptions:
-    {{- toYaml . | nindent 4 }}
+  additionalOptions: {{ include "keycloak.yaml" (dict "key" "keycloak.additionalOptions" "value" .) }}
   {{- end }}
   {{- $ts := .Values.keycloak.truststores | default list }}
   {{- if $ts }}
@@ -175,12 +172,10 @@ spec:
     {{- end }}
   {{- end }}
   {{- with .Values.keycloak.resources }}
-  resources:
-    {{- toYaml . | nindent 4 }}
+  resources: {{ include "keycloak.yaml" (dict "key" "keycloak.resources" "value" .) }}
   {{- end }}
   {{- with .Values.keycloak.scheduling }}
-  scheduling:
-    {{- toYaml . | nindent 4 }}
+  scheduling: {{ include "keycloak.yaml" (dict "key" "keycloak.scheduling" "value" .) }}
   {{- end }}
   {{- $upd := .Values.keycloak.update | default dict }}
   {{- $strategy := $upd.strategy | default "" }}

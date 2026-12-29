@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI gate for keycloak.resources and db.cloudnativepg.resources.
 
-  default   the default render is byte-identical to origin/main when that is available (otherwise a ::notice::), and a positive control
+  default   the default render has the same objects as origin/main when that is available (otherwise a ::notice::), and a positive control
             proves the comparison can fail: the same render with a resource set differs from origin/main.
   reaches   keycloak.resources reaches spec.resources of the Keycloak CR and db.cloudnativepg.resources reaches spec.resources of the
             CNPG Cluster, each unchanged; neither leaks into the other.
@@ -12,6 +12,8 @@ Usage: hack/check-resources.py   (from the repo root; needs helm, git and pyyaml
 import json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
+
+from rendered import same
 
 CHART = Path("helm/keycloak")
 BASE = ["--set", "keycloak.ingress.enabled=false", "--set", "bootstrapAdmin.secret.password=pinned",
@@ -72,10 +74,10 @@ try:
             # the default image moved with this release: compare with the image reference blanked out on both sides
             def blank(t):
                 return re.sub(r"krateo-keycloak:[^\s\"']+", "krateo-keycloak:IMAGE", t)
-            if blank(btxt) != blank(default):
+            if not same(blank(btxt), blank(default)):
                 errors.append("the default render differs from origin/main (apart from the image reference)")
             rck, ktxt, _ = helm(cur, *KC)
-            if rck or blank(btxt) == blank(ktxt):
+            if rck or same(blank(btxt), blank(ktxt)):
                 errors.append("positive control failed: a render with keycloak.resources set is not different from origin/main")
     else:
         print("::notice::origin/main is not available: the default render was not compared with it")

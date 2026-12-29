@@ -196,6 +196,17 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end }}
 {{- end -}}
 
+{{- /* keycloak.yaml -- a list or map as YAML on one line (JSON is YAML), whole and unchanged or not at all. YAML also ends a line at U+2028 and
+     U+2029, which toYaml leaves as they are and nindent does not indent; toJson writes them as escapes. A text that would be lost or changed
+     stops the render, naming its key. Takes a dict: key (the path in the values) and value. */ -}}
+{{- define "keycloak.yaml" -}}
+{{- $json := dict "value" .value | toJson -}}
+{{- if ne $json (dict "value" .value | toYaml | fromYaml | toJson) -}}
+{{- fail (printf "%s cannot be written as YAML: check its text for control characters" .key) -}}
+{{- end -}}
+{{- toJson .value -}}
+{{- end -}}
+
 {{- /* keycloak.networkPolicy -- the Keycloak CR's spec.networkPolicy from keycloak.networkPolicy (empty when nothing is restricted).
      Each of http, https and management is a list of standard Kubernetes NetworkPolicyPeer, passed as they are. An EMPTY list means every
      source (the operator's semantics), so it renders nothing. Refused, naming the key: a peer with no field (Kubernetes reads {} as every
@@ -226,7 +237,7 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end -}}
 {{- end -}}
 {{- if $out -}}
-{{- toYaml $out -}}
+{{- include "keycloak.yaml" (dict "key" "keycloak.networkPolicy" "value" $out) -}}
 {{- end -}}
 {{- end -}}
 

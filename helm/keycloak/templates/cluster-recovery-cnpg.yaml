@@ -63,7 +63,7 @@ upgrade with --reuse-values from a release without the keys renders nothing.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: {{ $name }}
+  name: {{ $name | quote }}
   labels:
     {{- include "keycloak.labels" . | nindent 4 }}
   annotations:
@@ -82,14 +82,14 @@ spec:
     - name: barman-cloud.cloudnative-pg.io
       isWALArchiver: true
       parameters:
-        barmanObjectName: {{ $main }}-objectstore
+        barmanObjectName: {{ printf "%s-objectstore" $main | quote }}
         serverName: {{ $arcServer | quote }}
   {{- end }}
   bootstrap:
     recovery:
       source: origin
-      database: {{ .Values.db.database }}
-      owner: {{ $c.owner }}
+      database: {{ .Values.db.database | quote }}
+      owner: {{ $c.owner | quote }}
       {{- if $targets }}
       recoveryTarget:
         {{- with $t.time }}
@@ -107,6 +107,6 @@ spec:
       plugin:
         name: barman-cloud.cloudnative-pg.io
         parameters:
-          barmanObjectName: {{ $srcStore }}
+          barmanObjectName: {{ $srcStore | quote }}
           serverName: {{ $srcServer | quote }}
 {{- end }}
