@@ -122,11 +122,11 @@ spec:
   {{- end }}
   {{- with .Values.keycloak.startupProbe }}
   startupProbe:
-    {{- toYaml . | nindent 4 }}
+    {{- include "keycloak.yaml" (dict "key" "keycloak.startupProbe" "value" .) | nindent 4 }}
   {{- end }}
   {{- with $opts }}
   additionalOptions:
-    {{- toYaml . | nindent 4 }}
+    {{- include "keycloak.yaml" (dict "key" "keycloak.additionalOptions" "value" .) | nindent 4 }}
   {{- end }}
   {{- $ts := .Values.keycloak.truststores | default list }}
   {{- if $ts }}
@@ -176,11 +176,11 @@ spec:
   {{- end }}
   {{- with .Values.keycloak.resources }}
   resources:
-    {{- toYaml . | nindent 4 }}
+    {{- include "keycloak.yaml" (dict "key" "keycloak.resources" "value" .) | nindent 4 }}
   {{- end }}
   {{- with .Values.keycloak.scheduling }}
   scheduling:
-    {{- toYaml . | nindent 4 }}
+    {{- include "keycloak.yaml" (dict "key" "keycloak.scheduling" "value" .) | nindent 4 }}
   {{- end }}
   {{- $upd := .Values.keycloak.update | default dict }}
   {{- $strategy := $upd.strategy | default "" }}

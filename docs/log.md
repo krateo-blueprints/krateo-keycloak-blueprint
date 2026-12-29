@@ -13,7 +13,7 @@ Curated history; release notes live in GitHub Releases.
 
 ## 2026-12-29 — 0.20.1: text fields are checked and quoted
 
-**keycloak**: text fields are checked and quoted: names and Secret keys have a pattern and a maximum length in `values.schema.json`, and the templates quote them. The rendered objects are unchanged. `keycloak.http.certificate.extraDnsNames` now takes a wildcard name (`*.example.com`). The gates that compare a render with a release or with `origin/main` compare the objects, not the text (`hack/rendered.py`).
+**keycloak**: text fields are checked and quoted: names and Secret keys have a pattern and a maximum length in `values.schema.json`, and the templates quote them; a value that cannot be written as YAML stops the render, naming its key. The rendered objects are unchanged. `keycloak.http.certificate.extraDnsNames` now takes a wildcard name (`*.example.com`). The gates that compare a render with a release or with `origin/main` compare the objects, not the text (`hack/rendered.py`).
 
 ## 2026-12-26 — 0.20.0: a schedule of full backups for the restored database
 

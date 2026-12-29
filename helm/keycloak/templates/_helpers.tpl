@@ -196,6 +196,16 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end }}
 {{- end -}}
 
+{{- /* keycloak.yaml -- a value as YAML, whole or not at all. toYaml returns an empty text when it cannot write a value, so a value that
+     is set but comes back empty stops the render, naming its key. Takes a dict: key (the path in the values) and value. */ -}}
+{{- define "keycloak.yaml" -}}
+{{- $yaml := toYaml .value -}}
+{{- if and .value (not $yaml) -}}
+{{- fail (printf "%s cannot be written as YAML: check its text for control characters" .key) -}}
+{{- end -}}
+{{- $yaml -}}
+{{- end -}}
+
 {{- /* keycloak.networkPolicy -- the Keycloak CR's spec.networkPolicy from keycloak.networkPolicy (empty when nothing is restricted).
      Each of http, https and management is a list of standard Kubernetes NetworkPolicyPeer, passed as they are. An EMPTY list means every
      source (the operator's semantics), so it renders nothing. Refused, naming the key: a peer with no field (Kubernetes reads {} as every
@@ -226,7 +236,7 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end -}}
 {{- end -}}
 {{- if $out -}}
-{{- toYaml $out -}}
+{{- include "keycloak.yaml" (dict "key" "keycloak.networkPolicy" "value" $out) -}}
 {{- end -}}
 {{- end -}}
 

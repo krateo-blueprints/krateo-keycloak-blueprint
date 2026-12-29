@@ -70,11 +70,11 @@
                     "additionalProperties": false,
                     "required": ["cidr"],
                     "properties": {
-                      "cidr": {"type": "string", "maxLength": 43},
+                      "cidr": {"type": "string", "maxLength": 43, "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"},
                       "except": {
                         "type": "array",
                         "maxItems": 64,
-                        "items": {"type": "string", "maxLength": 43}
+                        "items": {"type": "string", "maxLength": 43, "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"}
                       }
                     }
                   },
@@ -86,7 +86,7 @@
                       "matchLabels": {
                         "type": "object",
                         "maxProperties": 32,
-                        "additionalProperties": {"type": "string", "maxLength": 63}
+                        "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                       },
                       "matchExpressions": {
                         "type": "array",
@@ -96,7 +96,7 @@
                           "additionalProperties": false,
                           "required": ["key", "operator"],
                           "properties": {
-                            "key": {"type": "string", "maxLength": 317},
+                            "key": {"type": "string", "maxLength": 317, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$"},
                             "operator": {
                               "type": "string",
                               "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
@@ -104,7 +104,7 @@
                             "values": {
                               "type": "array",
                               "maxItems": 64,
-                              "items": {"type": "string", "maxLength": 63}
+                              "items": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                             }
                           }
                         }
@@ -119,7 +119,7 @@
                       "matchLabels": {
                         "type": "object",
                         "maxProperties": 32,
-                        "additionalProperties": {"type": "string", "maxLength": 63}
+                        "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                       },
                       "matchExpressions": {
                         "type": "array",
@@ -129,7 +129,7 @@
                           "additionalProperties": false,
                           "required": ["key", "operator"],
                           "properties": {
-                            "key": {"type": "string", "maxLength": 317},
+                            "key": {"type": "string", "maxLength": 317, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$"},
                             "operator": {
                               "type": "string",
                               "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
@@ -137,7 +137,7 @@
                             "values": {
                               "type": "array",
                               "maxItems": 64,
-                              "items": {"type": "string", "maxLength": 63}
+                              "items": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                             }
                           }
                         }
@@ -162,11 +162,11 @@
                     "additionalProperties": false,
                     "required": ["cidr"],
                     "properties": {
-                      "cidr": {"type": "string", "maxLength": 43},
+                      "cidr": {"type": "string", "maxLength": 43, "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"},
                       "except": {
                         "type": "array",
                         "maxItems": 64,
-                        "items": {"type": "string", "maxLength": 43}
+                        "items": {"type": "string", "maxLength": 43, "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"}
                       }
                     }
                   },
@@ -178,7 +178,7 @@
                       "matchLabels": {
                         "type": "object",
                         "maxProperties": 32,
-                        "additionalProperties": {"type": "string", "maxLength": 63}
+                        "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                       },
                       "matchExpressions": {
                         "type": "array",
@@ -188,7 +188,7 @@
                           "additionalProperties": false,
                           "required": ["key", "operator"],
                           "properties": {
-                            "key": {"type": "string", "maxLength": 317},
+                            "key": {"type": "string", "maxLength": 317, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$"},
                             "operator": {
                               "type": "string",
                               "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
@@ -196,7 +196,7 @@
                             "values": {
                               "type": "array",
                               "maxItems": 64,
-                              "items": {"type": "string", "maxLength": 63}
+                              "items": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                             }
                           }
                         }
@@ -211,7 +211,7 @@
                       "matchLabels": {
                         "type": "object",
                         "maxProperties": 32,
-                        "additionalProperties": {"type": "string", "maxLength": 63}
+                        "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                       },
                       "matchExpressions": {
                         "type": "array",
@@ -221,7 +221,7 @@
                           "additionalProperties": false,
                           "required": ["key", "operator"],
                           "properties": {
-                            "key": {"type": "string", "maxLength": 317},
+                            "key": {"type": "string", "maxLength": 317, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$"},
                             "operator": {
                               "type": "string",
                               "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
@@ -229,7 +229,7 @@
                             "values": {
                               "type": "array",
                               "maxItems": 64,
-                              "items": {"type": "string", "maxLength": 63}
+                              "items": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                             }
                           }
                         }
@@ -254,11 +254,11 @@
                     "additionalProperties": false,
                     "required": ["cidr"],
                     "properties": {
-                      "cidr": {"type": "string", "maxLength": 43},
+                      "cidr": {"type": "string", "maxLength": 43, "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"},
                       "except": {
                         "type": "array",
                         "maxItems": 64,
-                        "items": {"type": "string", "maxLength": 43}
+                        "items": {"type": "string", "maxLength": 43, "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"}
                       }
                     }
                   },
@@ -270,7 +270,7 @@
                       "matchLabels": {
                         "type": "object",
                         "maxProperties": 32,
-                        "additionalProperties": {"type": "string", "maxLength": 63}
+                        "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                       },
                       "matchExpressions": {
                         "type": "array",
@@ -280,7 +280,7 @@
                           "additionalProperties": false,
                           "required": ["key", "operator"],
                           "properties": {
-                            "key": {"type": "string", "maxLength": 317},
+                            "key": {"type": "string", "maxLength": 317, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$"},
                             "operator": {
                               "type": "string",
                               "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
@@ -288,7 +288,7 @@
                             "values": {
                               "type": "array",
                               "maxItems": 64,
-                              "items": {"type": "string", "maxLength": 63}
+                              "items": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                             }
                           }
                         }
@@ -303,7 +303,7 @@
                       "matchLabels": {
                         "type": "object",
                         "maxProperties": 32,
-                        "additionalProperties": {"type": "string", "maxLength": 63}
+                        "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                       },
                       "matchExpressions": {
                         "type": "array",
@@ -313,7 +313,7 @@
                           "additionalProperties": false,
                           "required": ["key", "operator"],
                           "properties": {
-                            "key": {"type": "string", "maxLength": 317},
+                            "key": {"type": "string", "maxLength": 317, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$"},
                             "operator": {
                               "type": "string",
                               "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
@@ -321,7 +321,7 @@
                             "values": {
                               "type": "array",
                               "maxItems": 64,
-                              "items": {"type": "string", "maxLength": 63}
+                              "items": {"type": "string", "maxLength": 63, "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$"}
                             }
                           }
                         }

@@ -25,7 +25,7 @@ spec:
        --reuse-values from a release without the key renders unchanged. */ -}}
   {{- with dig "resources" dict .Values.db.cloudnativepg }}
   resources:
-    {{- toYaml . | nindent 4 }}
+    {{- include "keycloak.yaml" (dict "key" "db.cloudnativepg.resources" "value" .) | nindent 4 }}
   {{- end }}
   {{- with .Values.db.cloudnativepg.imageName }}
   imageName: {{ . | quote }}

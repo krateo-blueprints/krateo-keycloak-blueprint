@@ -184,6 +184,13 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-resources.py
 
+      # every value the chart writes as a block of YAML arrives whole or stops the render, naming its key.
+      - name: Gate the values written as YAML (hack/check-whole-values.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-whole-values.py
+
       # the ordinary refusals no other gate provokes: each names its key, and its entry number where it has one.
       - name: Gate the ordinary refusals (hack/check-refusals.py)
         run: |
