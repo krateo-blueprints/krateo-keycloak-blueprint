@@ -41,7 +41,7 @@ CNPG_CHART_VERSION=${CNPG_CHART_VERSION:-0.28.3}
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.21.1}
 CMCTL_VERSION=${CMCTL_VERSION:-latest}
 PY_IMAGE=${PY_IMAGE:-docker.io/library/python:3.13-alpine}
-IMAGE_OLD=${KEYCLOAK_IMAGE_OLD:-ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.0@sha256:9b0923d345b70da14ea1f67e8e712335e201fc2840cb5e8f7b21c716242dd5c2}
+IMAGE_OLD=${KEYCLOAK_IMAGE_OLD:-ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.3.3@sha256:5cdd1162fb784c1caeb81c7a5ecdb34106c34973a829b5c5930084077e1d9bf3}
 OUT=$(mkdir -p "${OUT:-./out}" && cd "${OUT:-./out}" && pwd)
 WK=$(mktemp -d); KCFG=$(mktemp)
 export HELM_CONFIG_HOME=$WK/helm/config HELM_CACHE_HOME=$WK/helm/cache HELM_DATA_HOME=$WK/helm/data
