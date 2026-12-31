@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2026-12-31 — 0.21.0: `keycloak.image` 26.8.3-0.4.0, a link to the privacy notice as an option
+
+**keycloak**: `keycloak.image` moves to `ghcr.io/krateo-blueprints/krateo-keycloak:26.8.3-0.4.0`, pinned by digest: the same Keycloak 26.8.3, only pages change. The sign-in pages can show a link to the installation's privacy notice (the realm attribute `krateoPrivacyNotice`; without it there is no link), the link "Try another way" is shown only when there is another way to choose, the Italian pages are complete, and the page that sets up an authenticator app asks for the code last. Keycloak restarts once on upgrade; with `keycloak.image` set in your values nothing changes. No values key is new. To go back, install the previous chart version (one more restart).
+
 ## 2026-12-29 — 0.20.1: text fields are checked and quoted
 
 **keycloak**: text fields are checked and quoted: names and Secret keys have a pattern and a maximum length in `values.schema.json`, and the templates quote them; a value that cannot be written as YAML unchanged stops the render, naming its key. The rendered objects are unchanged. `keycloak.http.certificate.extraDnsNames` now takes a wildcard name (`*.example.com`). The gates that compare a render with a release or with `origin/main` compare the objects, not the text (`hack/rendered.py`).
