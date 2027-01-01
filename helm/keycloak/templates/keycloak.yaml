@@ -119,6 +119,34 @@ spec:
   {{- $opts = append $opts (dict "name" "metrics-enabled" "value" "true") }}
   {{- end }}
   {{- end }}
+  {{- /* keycloak.shutdown: Keycloak's shutdown-delay and shutdown-timeout. An additionalOptions entry of the same name is kept as it is.
+         The operator gives the pod a fixed grace period of 30 seconds, after which it is killed: delay and timeout must fit into it.
+         Without an option Keycloak's own defaults count (1 and 10 seconds); an entry from a Secret or in another unit is not checked. */ -}}
+  {{- $shutdown := .Values.keycloak.shutdown | default dict }}
+  {{- $grace := 30 }}
+  {{- $seconds := dict "delaySeconds" 1 "timeoutSeconds" 10 }}
+  {{- $fromChart := false }}
+  {{- range $key, $option := dict "delaySeconds" "shutdown-delay" "timeoutSeconds" "shutdown-timeout" }}
+  {{- $own := false }}
+  {{- range $opts }}
+  {{- if eq (toString .name) $option }}
+  {{- $own = true }}
+  {{- $text := toString (.value | default "") }}
+  {{- if regexMatch "^[0-9]+s?$" $text }}{{- $_ := set $seconds $key (trimSuffix "s" $text | int) }}{{- else }}{{- $_ := unset $seconds $key }}{{- end }}
+  {{- end }}
+  {{- end }}
+  {{- if and (not $own) (not (kindIs "invalid" (get $shutdown $key))) (hasKey $shutdown $key) }}
+  {{- $_ := set $seconds $key (get $shutdown $key | int) }}
+  {{- $opts = append $opts (dict "name" $option "value" (printf "%ds" (get $seconds $key))) }}
+  {{- $fromChart = true }}
+  {{- end }}
+  {{- end }}
+  {{- if and $fromChart (hasKey $seconds "delaySeconds") (hasKey $seconds "timeoutSeconds") }}
+  {{- $sum := add $seconds.delaySeconds $seconds.timeoutSeconds }}
+  {{- if ge (int $sum) $grace }}
+  {{- fail (printf "keycloak.shutdown: a Keycloak pod has %d seconds to stop, then it is killed and open requests are cut off. The delay (%d s) and the timeout (%d s) add up to %d: choose values that add up to less than %d (keycloak.shutdown.delaySeconds and .timeoutSeconds, or a shutdown-delay or shutdown-timeout entry of keycloak.additionalOptions)" $grace $seconds.delaySeconds $seconds.timeoutSeconds $sum $grace) }}
+  {{- end }}
+  {{- end }}
   {{- with .Values.keycloak.startupProbe }}
   startupProbe: {{ include "keycloak.yaml" (dict "key" "keycloak.startupProbe" "value" .) }}
   {{- end }}

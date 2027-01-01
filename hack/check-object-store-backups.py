@@ -45,12 +45,12 @@ import copy, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
 
-from rendered import same
+from rendered import NO_SHUTDOWN, same
 
 API = "barmancloud.cnpg.io/v1/ObjectStore"
 ES_API = "external-secrets.io/v1/ExternalSecret"
 KEEP = {"helm.sh/resource-policy": "keep"}
-PIN = ["--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
+PIN = ["--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned", *NO_SHUTDOWN]
 P = "db.cloudnativepg.backup.objectStore."
 R = "db.cloudnativepg.recovery."
 S3 = [

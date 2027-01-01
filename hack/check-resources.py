@@ -13,11 +13,11 @@ import json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
 
-from rendered import same
+from rendered import NO_SHUTDOWN, same
 
 CHART = Path("helm/keycloak")
 BASE = ["--set", "keycloak.ingress.enabled=false", "--set", "bootstrapAdmin.secret.password=pinned",
-        "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
+        "--set", "bootstrapAdmin.service.secret.clientSecret=pinned", *NO_SHUTDOWN]
 errors = []
 work = Path(tempfile.mkdtemp(prefix="resources-"))
 

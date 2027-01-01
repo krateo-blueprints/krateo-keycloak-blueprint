@@ -1,0 +1,124 @@
+suite: how a pod stops (keycloak.shutdown)
+release:
+  name: kc
+  namespace: keycloak-system
+templates:
+  - templates/keycloak.yaml
+tests:
+  - it: by default a pod goes on answering for 5 seconds, and the timeout stays Keycloak's own
+    asserts:
+      - contains:
+          path: spec.additionalOptions
+          content:
+            name: shutdown-delay
+            value: 5s
+          count: 1
+      - lengthEqual:
+          path: spec.additionalOptions
+          count: 2
+
+  - it: both values are rendered, a delay of 0 too
+    set:
+      keycloak.shutdown.delaySeconds: 0
+      keycloak.shutdown.timeoutSeconds: 20
+    asserts:
+      - contains:
+          path: spec.additionalOptions
+          content:
+            name: shutdown-delay
+            value: 0s
+      - contains:
+          path: spec.additionalOptions
+          content:
+            name: shutdown-timeout
+            value: 20s
+
+  - it: without the key nothing is rendered (the values of an earlier release)
+    set:
+      keycloak.shutdown: null
+    asserts:
+      - equal:
+          path: spec.additionalOptions
+          value:
+            - name: metrics-enabled
+              value: "true"
+
+  - it: an entry of additionalOptions is kept and wins, also from a Secret
+    set:
+      keycloak.additionalOptions:
+        - name: shutdown-delay
+          value: 1500ms
+        - name: shutdown-timeout
+          secret:
+            name: my-keycloak-options
+            key: timeout
+    asserts:
+      - equal:
+          path: spec.additionalOptions
+          value:
+            - name: shutdown-delay
+              value: 1500ms
+            - name: shutdown-timeout
+              secret:
+                name: my-keycloak-options
+                key: timeout
+            - name: metrics-enabled
+              value: "true"
+
+  - it: two entries of additionalOptions are not checked, as before
+    set:
+      keycloak.additionalOptions:
+        - name: shutdown-delay
+          value: 30s
+        - name: shutdown-timeout
+          value: 30s
+    asserts:
+      - lengthEqual:
+          path: spec.additionalOptions
+          count: 3
+
+  - it: 29 seconds together are accepted
+    set:
+      keycloak.shutdown.delaySeconds: 19
+    asserts:
+      - contains:
+          path: spec.additionalOptions
+          content:
+            name: shutdown-delay
+            value: 19s
+
+  - it: a delay that does not fit with Keycloak's own timeout is refused
+    set:
+      keycloak.shutdown.delaySeconds: 20
+    asserts:
+      - failedTemplate:
+          errorPattern: "has 30 seconds to stop.*delay \\(20 s\\) and the timeout \\(10 s\\) add up to 30: choose values that add up to less than 30"
+
+  - it: a timeout that does not fit is refused
+    set:
+      keycloak.shutdown.timeoutSeconds: 26
+    asserts:
+      - failedTemplate:
+          errorPattern: "delay \\(5 s\\) and the timeout \\(26 s\\) add up to 31"
+
+  - it: a timeout set as an entry of additionalOptions counts too
+    set:
+      keycloak.additionalOptions:
+        - name: shutdown-timeout
+          value: "25"
+    asserts:
+      - failedTemplate:
+          errorPattern: "delay \\(5 s\\) and the timeout \\(25 s\\) add up to 30"
+
+  - it: the schema refuses anything but whole seconds and unknown keys
+    set:
+      keycloak.shutdown.delaySeconds: 5s
+      keycloak.shutdown.timeoutSeconds: 0
+      keycloak.shutdown.gracePeriodSeconds: 60
+    asserts:
+      - failedTemplate:
+          errorPattern: "/keycloak/shutdown/delaySeconds'"
+      - failedTemplate:
+          errorPattern: "/keycloak/shutdown/timeoutSeconds'"
+      - failedTemplate:
+          errorPattern: "gracePeriodSeconds"

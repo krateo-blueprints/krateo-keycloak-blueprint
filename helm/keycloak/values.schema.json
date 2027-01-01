@@ -370,6 +370,15 @@
             "revision": { "type": "string", "maxLength": 253 }
           }
         },
+        "shutdown": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How a Keycloak pod stops: it goes on answering for delaySeconds (Keycloak's shutdown-delay), then waits at most timeoutSeconds for open requests (shutdown-timeout, unset = Keycloak's own 10 seconds). Together less than the 30 seconds a pod has to stop.",
+          "properties": {
+            "delaySeconds": { "type": "integer", "minimum": 0, "maximum": 28 },
+            "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 29 }
+          }
+        },
         "podDisruptionBudget": {
           "type": "object",
           "additionalProperties": false,

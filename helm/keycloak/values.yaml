@@ -161,6 +161,19 @@ keycloak:
   podDisruptionBudget:
     enabled: false
 
+  # How a Keycloak pod stops (Keycloak's options shutdown-delay and shutdown-timeout, Keycloak 26.6 and later). Kubernetes tells a pod to
+  # stop at the same moment as it takes it out of the Service, so for a short while the nodes still open connections to it. During
+  # delaySeconds the pod goes on answering and asks its clients to close their connections; only then does it stop listening, and
+  # waits at most timeoutSeconds for open requests. Keycloak's own delay is 1 second, which is too short: the nodes can go on for a
+  # little more than a second, and a request stays unanswered during a rolling change. Every pod takes delaySeconds longer to stop.
+  # The operator gives a pod 30 seconds to stop: the two must add up to less, or the render is refused. Longer delays (a load balancer
+  # that only polls the readiness, TLS passthrough) fit up to 19 with the default timeout.
+  # A shutdown-delay or shutdown-timeout entry in additionalOptions is kept and wins over the key here.
+  shutdown:
+    delaySeconds: 5
+    # Unset (keep the key absent) = Keycloak's own default, 10 seconds.
+    # timeoutSeconds: 10
+
   # Extra Keycloak options rendered into spec.additionalOptions. Each entry is a name plus exactly one of value or secret
   # (a Secret in this namespace, so that a sensitive option is never in the values in clear text):
   #  - name: log-level
