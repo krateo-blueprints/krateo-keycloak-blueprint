@@ -12,6 +12,9 @@
 #                exit codes, and the operator's right to create it
 #   c3 update    Auto with the required spread and as many instances as machines: does the update Job find room, what are its pod phases
 #   e  update    Explicit: first use, same revision, new revision
+#   r  roll      the moment a pod closes, with 100 new connections a second from every node and some kept ones: a quiet control (no failure),
+#                a control WITHOUT a shutdown delay (failures: the probe sees the gap), then ROLL_CHANGES rolling changes with the
+#                chart's default (no failure), and a change of the delay alone with the default update strategy (rolling)
 #   h  options   keycloak.additionalOptions[].secret: log-level from a Secret takes effect (control: not without), and a changed Secret
 #                restarts the pods
 #   f  renewal   the serving certificate renewed, with each of the three strategies (a rolling restart, whatever the strategy)
@@ -21,8 +24,8 @@
 #
 # PLACEMENT: from row a on, every row runs with the REQUIRED spread over nodes (hostname DoNotSchedule, zone ScheduleAnyway) that row a
 # installs, NOT with the operator's default placement. Read the numbers of rows b to g4 as numbers with that placement.
-# ROWS="f g" runs only those rows (default: a b c c3 e h f g m s g4). The rows form a chain (b to e change the image and strategy one after
-# the other from the chart's default), so run a subset from the start of a chain or alone (f, g, g4 set their own values).
+# ROWS="f g" runs only those rows (default: a b c c3 e r h f g m s g4). The rows form a chain (b to e change the image and strategy one after
+# the other from the chart's default), so run a subset from the start of a chain or alone (r, f, g, g4 set their own values).
 # Before every row a hard PRECONDITION: the expected number of pods Ready with distinct uids, the custom resource Ready and 15 s of clean
 # answers from the prober; if not met the row is NOT measured and the run fails. Every row with an expected outcome (rolling or a
 # recreate) asserts it; an eviction counts as accepted only on Status Success and as refused only on 429 with "disruption budget".
@@ -33,7 +36,10 @@
 # script stops early. No credential is printed: the prober reads the admin credentials from the cluster's own Secret.
 #
 #   hack/e2e/availability.sh   (from the repo root; needs docker, kind, kubectl, helm, jq, curl, python3)
-# Env: OUT (artifact dir, ./out), KEYCLOAK_IMAGE_OLD (the image to change to, default the previous theme release of the same Keycloak version, so that the Auto row measures the update people really do).
+# Env: OUT (artifact dir, ./out), KEYCLOAK_IMAGE_OLD (the image to change to, default the previous theme release of the same Keycloak version, so that the Auto row measures the update people really do),
+#      ROLL_CHANGES (12), ROLL_CONTROL_CHANGES (3), BURST_RATE (20: new connections a second per kind and node) for row r;
+#      ROLL_SET, ROLL_CONTROL_SET, ROLL_ALONE_SET: helm arguments instead of the chart's default, of the control without a delay and of the
+#      change of the delay alone, to compare another setting.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${CLUSTER_NAME:-kc-avail-e2e}
@@ -193,7 +199,7 @@ cond() { kc -n "$NS" get keycloak keycloak -o json | jq -r '[.status.conditions[
 node_of() { kc -n "$NS" get pod "$1" -o jsonpath='{.spec.nodeName}'; }
 pod_nodes() { pods_json | jq -r '[.items[]|select(.metadata.deletionTimestamp==null)|.metadata.name+"@"+.spec.nodeName]|sort|join(" ")'; }
 
-want() { case " ${ROWS:-a b c c3 e h f g m s g4} " in *" $1 "*) return 0;; esac; return 1; }
+want() { case " ${ROWS:-a b c c3 e r h f g m s g4} " in *" $1 "*) return 0;; esac; return 1; }
 probe_clean() { # the last 15 s: at least 12 samples, every token request and every sign-in page answered
   local rep; rep=$(probe_report $(( $(date -u +%s) - 15 )) "$(date -u +%s)" "precondition")
   echo "$rep" | grep -q 'token_failed=0 page_down_s=0 ' && [ "$(echo "$rep" | sed 's/.*samples=\([0-9]*\).*/\1/')" -ge 12 ]
@@ -420,6 +426,146 @@ if want e; then
   change "e2 Explicit r1, same revision, image change" 2 roll
   KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=r2 --set keycloak.image="$IMAGE_OLD")
   change "e3 Explicit r2, new revision, image change" 2 recreate
+fi
+
+# ---- r. the moment a pod closes -------------------------------------------------------------------------------------------------------------
+# Kubernetes sends the stop signal to a pod at the same moment as it takes the pod out of the Service, so for a while other nodes still open
+# connections to a pod that is closing. The prober of the other rows asks once a second and rarely hits that moment: 2 misses in 29
+# rolling changes. Here every node opens new connections all the time, so the gap shows in a few changes, and the times are written down.
+ROLL_CHANGES=${ROLL_CHANGES:-12}; ROLL_CONTROL_CHANGES=${ROLL_CONTROL_CHANGES:-3}; BURST_RATE=${BURST_RATE:-20}
+read -ra ROLL_DEFAULT <<< "${ROLL_SET:-}"                                             # empty: the chart's default
+read -ra ROLL_NO_DELAY <<< "${ROLL_CONTROL_SET:---set keycloak.shutdown.delaySeconds=0}"   # the control: the pod closes at once
+read -ra ROLL_ALONE <<< "${ROLL_ALONE_SET:---set keycloak.shutdown.delaySeconds=6}"        # the change of the delay alone
+BURST_PODS=""
+burst_pods() { # one more prober on every worker node, so that the connections go through every node's own rules; removed after the row
+  local n ip; ip=$(kc -n "$NS" get svc keycloak-service -o jsonpath='{.spec.clusterIP}')
+  for n in $(kc get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[*].metadata.name}'); do
+    kc -n "$NS" apply -f - >/dev/null <<YAML || return 1
+apiVersion: v1
+kind: Pod
+metadata:
+  name: burst-$n
+spec:
+  nodeName: $n
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: probe
+      image: $PY_IMAGE
+      command: ["sleep", "infinity"]
+      env:
+        - name: BASE
+          value: http://$ip:8080
+      volumeMounts:
+        - name: s
+          mountPath: /s
+  volumes:
+    - name: s
+      configMap:
+        name: probe-script
+YAML
+    BURST_PODS="$BURST_PODS burst-$n"
+  done
+  for n in $BURST_PODS; do kc -n "$NS" wait --for=condition=Ready "pod/$n" --timeout=300s >/dev/null || return 1; done
+}
+# What each node chose: a node keeps the pod address it chose for a client's address and port, and an attempt that got no answer (the pod's
+# address was already gone) keeps it for 120 seconds more. The control without a delay leaves such entries; a later connection from the same
+# port would then fail because of the control. So the choices are written down, and a series starts only when none is left.
+NODES=$(kc get nodes -o jsonpath='{.items[*].metadata.name}'); NAT_PIDS=""
+nat_start() {
+  local n; SVC_IP=$(kc -n "$NS" get svc keycloak-service -o jsonpath='{.spec.clusterIP}'); mkdir -p "$OUT/burst"
+  for n in $NODES; do
+    docker exec "$n" sh -c 'command -v conntrack && command -v pkill' >/dev/null || return 1
+    python3 "$ROOT/hack/e2e/availability-probe.py" watch-nat "$OUT/burst/$n.nat" -- docker exec "$n" conntrack -E -e NEW -b 8388608 -p tcp -d "$SVC_IP" --orig-port-dst 8080 2>>"$OUT/burst/watch.err" & NAT_PIDS="$NAT_PIDS $!"
+  done
+}
+# shellcheck disable=SC2086 # a list of process ids
+nat_stop() { local n; for n in $NODES; do docker exec "$n" pkill -x conntrack; done; wait $NAT_PIDS 2>/dev/null; }
+nat_left() { # how many open or unanswered entries for the Service point to an address that is no pod of it any more
+  local n live; live=" $(pods_json | jq -r '.items[]|select(.metadata.deletionTimestamp==null)|.status.podIP' | tr '\n' ' ')"
+  for n in $NODES; do docker exec "$n" conntrack -L -p tcp -d "$SVC_IP" --orig-port-dst 8080 2>/dev/null || echo "unreadable $n"; done | awk -v live="$live" '
+    /^unreadable/ {k++; next}
+    $4 != "TIME_WAIT" && $4 != "CLOSE" { c = 0; for (i = 5; i <= NF; i++) if ($i ~ /^src=/ && ++c == 2 && !index(live, " " substr($i, 5) " ")) k++ }
+    END {print k + 0}'
+}
+nat_clean() { [ "$(nat_left)" = 0 ]; }
+burst_start() { # <file name>
+  local f=$1 p ips; BURST_PIDS=""; WATCH_PIDS=""; mkdir -p "$OUT/burst"
+  ips=$(pods_json | jq -r '.items[]|select(.metadata.deletionTimestamp==null)|.status.podIP' | tr '\n' ' ')
+  python3 "$ROOT/hack/e2e/availability-probe.py" watch "$OUT/burst/$f.pods" -- kubectl --kubeconfig "$KCFG" -n "$NS" get pods -l "$SEL" -w \
+    -o jsonpath='{.metadata.name}|{.metadata.uid}|{.status.podIP}|{.metadata.deletionTimestamp}{"\n"}' 2>>"$OUT/burst/watch.err" & WATCH_PIDS="$WATCH_PIDS $!"
+  python3 "$ROOT/hack/e2e/availability-probe.py" watch "$OUT/burst/$f.slices" -- kubectl --kubeconfig "$KCFG" -n "$NS" get endpointslices -l kubernetes.io/service-name=keycloak-service -w \
+    -o jsonpath='{.endpoints[*].targetRef.uid}|{.endpoints[*].conditions.ready}{"\n"}' 2>>"$OUT/burst/watch.err" & WATCH_PIDS="$WATCH_PIDS $!"
+  # shellcheck disable=SC2086 # the addresses and the pods are lists
+  { pe env BURST_RATE="$BURST_RATE" python3 /s/probe.py burst /work/burst "$f" token,page,kept $ips > "$WK/burst-probe.txt" 2>&1 & BURST_PIDS="$BURST_PIDS $!"
+    for p in $BURST_PODS; do kc -n "$NS" exec "$p" -- env BURST_RATE="$BURST_RATE" python3 /s/probe.py burst /tmp/burst "$f" discovery > "$WK/burst-$p.txt" 2>&1 & BURST_PIDS="$BURST_PIDS $!"; done; }
+}
+burst_stop() { # <file name>: stops the probers, brings the logs to OUT/burst and prints the analysis; BURST_OUT is its text
+  local f=$1 p
+  pe touch /work/burst/stop; for p in $BURST_PODS; do kc -n "$NS" exec "$p" -- touch /tmp/burst/stop; done
+  # shellcheck disable=SC2086
+  { wait $BURST_PIDS; kill $WATCH_PIDS; wait $WATCH_PIDS; } 2>/dev/null
+  pe cat "/work/burst/$f.log" > "$OUT/burst/$f.probe.log"; pe rm -rf /work/burst
+  for p in $BURST_PODS; do kc -n "$NS" exec "$p" -- cat "/tmp/burst/$f.log" > "$OUT/burst/$f.$p.log"; kc -n "$NS" exec "$p" -- rm -rf /tmp/burst; done
+  BURST_OUT=$(python3 "$ROOT/hack/e2e/availability-probe.py" analyse "$OUT/burst" "$f" 2>&1); echo "$BURST_OUT"
+}
+burst_n() { echo "$BURST_OUT" | sed -n "s/^BURST .*[: ]$1=\([0-9][0-9]*\).*/\1/p" | head -1; }
+burst_enough() { # the load was really there: at least 80 % of the wanted new connections a second (token and page here, one kind per worker)
+  local want=$(( BURST_RATE * (2 + $(echo "$BURST_PODS" | wc -w)) * 8 / 10 )) got; got=$(burst_n per_second); [ "${got:-0}" -ge "$want" ]
+}
+roll_one() { # <label> <helm upgrade args...>: one change under the burst; BURST_OUT and ROLL_FAILED (every failed request, - when not measured)
+  local label=$1 f; shift; f=${label// /_}; ROLL_FAILED=-
+  precond "$label" 2 || return 1
+  uids > "$WK/old.uids"
+  burst_start "$f"; sleep 10
+  upgrade "$@" || { fail "[$label] helm upgrade"; burst_stop "$f" >/dev/null; return 1; }
+  wait_replaced 2 || { fail "[$label] the pods were not replaced and Ready"; diag; burst_stop "$f"; return 1; }
+  sleep 10; burst_stop "$f"
+  [ "$(echo "$BURST_OUT" | grep -c '^CLOSE ')" = 2 ] || { fail "[$label] the watches did not see two pods deleted"; return 1; }
+  burst_enough || { fail "[$label] too few connections: $(burst_n per_second) a second"; return 1; }
+  ROLL_FAILED=$(( $(burst_n failed_new) + $(burst_n failed_kept_busy) + $(burst_n failed_kept_idle) ))
+}
+roll_series() { # <label> <changes> <helm args...>: SERIES_SEEN (changes with a failure), SERIES_DONE (changes measured), SERIES_FAILED (failed requests)
+  local label=$1 n=$2 k im; shift 2; SERIES_SEEN=0; SERIES_DONE=0; SERIES_FAILED=0
+  # the settings first, outside the burst: the pods that are replaced below must already run with them
+  KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=roll --set keycloak.image="$IMAGE_NEW" "$@")
+  uids > "$WK/old.uids"; upgrade && pass "[$label] settings applied" || { fail "[$label] settings"; return 1; }
+  sleep 30; waitfor 120 image_is "$IMAGE_NEW"; precond "$label" 2 || return 1
+  echo "MEASURED [$label] entries on the nodes that still point to a pod that is gone: $(nat_left)"
+  waitfor 72 nat_clean || { fail "[$label] entries that point to a pod that is gone are still there after 6 minutes"; return 1; }
+  echo "MEASURED [$label] shutdown options of the pod: $(pods_json | jq -c '[.items[0].spec.containers[0].env[]|select(.name|test("SHUTDOWN"))|{(.name):.value}]|add // "none (Keycloak default)"'), grace period $(pods_json | jq '.items[0].spec.terminationGracePeriodSeconds') s"
+  for k in $(seq 1 "$n"); do
+    [ $((k % 2)) = 1 ] && im=$IMAGE_OLD || im=$IMAGE_NEW
+    KC_ARGS=(--set keycloak.update.strategy=Explicit --set keycloak.update.revision=roll --set keycloak.image="$im" "$@")
+    roll_one "$label $k" || continue
+    SERIES_DONE=$((SERIES_DONE+1)); SERIES_FAILED=$((SERIES_FAILED+ROLL_FAILED)); [ "$ROLL_FAILED" -gt 0 ] && SERIES_SEEN=$((SERIES_SEEN+1))
+  done
+  echo "SERIES [$label] changes=$SERIES_DONE of $n, with a failed request=$SERIES_SEEN, failed requests=$SERIES_FAILED"
+  [ "$SERIES_DONE" = "$n" ]
+}
+if want r; then
+  step "r. the moment a pod closes"
+  echo "MEASURED r: kube-proxy: $(kc -n kube-system get cm kube-proxy -o jsonpath='{.data.config\.conf}' | grep -E '^mode:|minSyncPeriod' | tr -s ' \n' ' ')"
+  burst_pods && pass "r: a prober on every worker node" || fail "r: the probers on the worker nodes are not Ready"
+  nat_start && pass "r: every node writes down which pod it chooses" || fail "r: no conntrack on a node"
+  if precond r 2; then
+    burst_start quiet; sleep 60; burst_stop quiet
+    if burst_enough && [ "$(burst_n failed_new)" = 0 ] && [ "$(burst_n failed_kept_busy)" = 0 ] && [ "$(burst_n failed_kept_idle)" = 0 ] && [ "$(burst_n closing_answers)" = 0 ]; then
+      pass "r control: a minute without a change, $(burst_n new_connections) new connections, no failure and no closing answer"
+      if roll_series "r no delay" "$ROLL_CONTROL_CHANGES" "${ROLL_NO_DELAY[@]}" && [ "$SERIES_SEEN" -gt 0 ]; then pass "r control: without a shutdown delay the probe sees the gap ($SERIES_FAILED failed requests in $SERIES_DONE changes)"
+      else fail "r control: without a shutdown delay the probe saw no gap, or not every change was measured: the rows below prove nothing"; fi
+      if roll_series "r default" "$ROLL_CHANGES" "${ROLL_DEFAULT[@]}" && [ "$SERIES_FAILED" = 0 ]; then pass "r: $SERIES_DONE rolling changes with the chart's default, no failed request"
+      else fail "r: with the chart's default $SERIES_FAILED requests failed, in $SERIES_SEEN of $SERIES_DONE measured changes ($ROLL_CHANGES wanted)"; fi
+      KC_ARGS=(--set keycloak.image="$(pods_json | jq -r '.items[0].spec.containers[0].image')" "${ROLL_ALONE[@]}")
+      if roll_one "r delay changed alone"; then
+        [ "$ROLL_FAILED" = 0 ] && kc -n "$NS" get sts keycloak -o json | jq -e '.metadata.annotations["operator.keycloak.org/recreate-update"]=="false"' >/dev/null \
+          && pass "r: a change of the delay alone is a rolling change with the operator's default strategy, no failed request" || fail "r: a change of the delay alone: $ROLL_FAILED failed requests; $(cond)"
+      fi
+    else fail "r control: failures, closing answers or too few connections in a minute WITHOUT a change: the row is not measured"; fi
+  fi
+  nat_stop
+  # shellcheck disable=SC2086
+  [ -n "$BURST_PODS" ] && kc -n "$NS" delete pod $BURST_PODS --wait=true >/dev/null
 fi
 
 # ---- h. an option from a Secret --------------------------------------------------------------------------------------------------------------

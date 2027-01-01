@@ -16,11 +16,11 @@ import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
 
-from rendered import same
+from rendered import NO_SHUTDOWN, same
 
 CHART = Path("helm/keycloak")
 T = "keycloak.truststores"
-PIN = ["--set", "keycloak.image=ghcr.io/krateo-blueprints/krateo-keycloak:pinned-for-this-gate", "--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned"]
+PIN = ["--set", "keycloak.image=ghcr.io/krateo-blueprints/krateo-keycloak:pinned-for-this-gate", "--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned", *NO_SHUTDOWN]
 errors = []
 work = Path(tempfile.mkdtemp(prefix="truststores-"))
 
