@@ -35,7 +35,7 @@ def policy(peer):
 # key -> (kind, field of its spec, value with the text t in it)
 KEYS = {
     "keycloak.networkPolicy": ("Keycloak", "networkPolicy", peers),
-    "keycloak.additionalOptions": ("Keycloak", "additionalOptions", lambda t: [{"name": "metrics-enabled", "value": "true"}, {"name": "shutdown-delay", "value": "5s"}, {"name": "example", "value": t}]),
+    "keycloak.additionalOptions": ("Keycloak", "additionalOptions", lambda t: [{"name": "metrics-enabled", "value": "true"}, {"name": "shutdown-delay", "value": "5s"}, {"name": "spi-connections-http-client--default--establish-connection-timeout-millis", "value": "5000"}, {"name": "example", "value": t}]),
     "keycloak.scheduling": ("Keycloak", "scheduling", lambda t: {"priorityClassName": "a", "tolerations": [{"key": "k", "operator": "Equal", "value": t}]}),
     "keycloak.startupProbe": ("Keycloak", "startupProbe", lambda t: {"failureThreshold": 3, "periodSeconds": t}),
     "keycloak.resources": ("Keycloak", "resources", lambda t: {"requests": {"cpu": t, "memory": "1Gi"}}),

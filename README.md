@@ -80,6 +80,7 @@ headline knobs:
 | `keycloak.scheduling` | `{}` | where the Keycloak pods run (`priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`), passed to the CR as given; the operator's default is a soft spread over zones and nodes, your own topology spread constraints replace both of its defaults (see [configuration](docs/configuration.md)) |
 | `keycloak.update.{strategy,revision}` | `""`, `""` | how the operator applies a change to the running pods: `RecreateOnImageChange` (the operator's default: a new image tag stops all pods), `Auto` (rolling when the Keycloak version is the same or a newer patch of the same minor line), `Explicit` (rolling while `revision` is unchanged; `revision` required with it and refused otherwise); empty renders nothing (see [configuration](docs/configuration.md)) |
 | `keycloak.shutdown.{delaySeconds,timeoutSeconds}` | `5`, unset (Keycloak's own 10) | how a pod stops: it goes on answering for `delaySeconds` until no node sends it new connections, then waits at most `timeoutSeconds` for open requests; together less than 30 (see [configuration](docs/configuration.md)) |
+| `keycloak.outgoingHttp.connectTimeoutSeconds` | `5` | how long Keycloak tries to connect to another service over HTTP (back-channel sign-out, outside sign-in providers, signing keys), 0 to 60; `0` = no limit; not LDAP, mail or the database (see [configuration](docs/configuration.md)) |
 | `keycloak.podDisruptionBudget.enabled` | `false` | a PodDisruptionBudget for the Keycloak pods (`maxUnavailable: 1`, `unhealthyPodEvictionPolicy: AlwaysAllow`, Kubernetes 1.27 or later); the operator creates none |
 | `keycloak.resources`, `db.cloudnativepg.resources` | `{}` (nothing rendered) | resource requests and limits of the Keycloak pod (`spec.resources` of the Keycloak custom resource) and of the database pod (`spec.resources` of the CloudNativePG Cluster). See [Resource requests](#resource-requests-for-keycloak-and-its-database) |
 | `keycloak.truststores` | `[]` | private certificate authorities Keycloak trusts for its own outgoing connections (mail, LDAP, outside providers), in addition to the public ones: entries `{name, configMap or secret: {name}}`; a changed source restarts Keycloak, a missing one without `optional: true` holds up the start |
@@ -455,16 +456,23 @@ the restored Cluster's name as the source's `serverName` (CI does that: `e2e-bac
 2. set `db.cloudnativepg.backup.objectStore.serverName` to **the folder the restored database already uses**: its
    `recovery.archive.serverName`, or its cluster name when that was left empty (which is also what an empty
    `backup.objectStore.serverName` gives, so leave it empty in that case);
-3. empty `backup.objectStore.onDemandBackups` unless you want one more base backup per entry: the entries render again under
+3. if the restore set `recovery.serviceAccount`, set `db.cloudnativepg.serviceAccount` to the same word, or to `existing`. The account is the same
+   one in every case, but with `operator` CloudNativePG 1.31 closes it (docs/configuration.md, "The ServiceAccount of the database");
+4. set `db.cloudnativepg.imageName` to the restored Cluster's image, which is `recovery.imageName`. Without it the field would leave the Cluster, and
+   CloudNativePG would put in its own default: with 1.31 that is PostgreSQL 19, without a way back. The render refuses a promotion without it, which
+   it sees from `recovery.clusterName`: leave that one in your values;
+5. empty `backup.objectStore.onDemandBackups` unless you want one more base backup per entry: the entries render again under
    the new cluster name (this applies to a restore WITH archive; for one without, see "Restored without archive" below).
 
 ```yaml
 db:
   cloudnativepg:
     clusterName: keycloak-db-restored
+    imageName: ghcr.io/cloudnative-pg/postgresql:18.6-system-trixie   # = recovery.imageName
     serve: main
     recovery:
       enabled: false
+      clusterName: keycloak-db-restored
     backup:
       objectStore:
         serverName: ""          # empty = keycloak-db-restored = the folder it archived to while it was restored
@@ -499,7 +507,8 @@ has the rows written before and after it).
 `kubectl get cluster <clusterName> -o jsonpath='{.status.image}'`. The operator stores its default image in an existing
 Cluster when it is created, so an in-place operator upgrade does not change it, and pinning the same string is a no-op
 (measured in CI: no restart, no image change); but a Cluster created later, a reinstall, or a recovery without an explicit
-image starts on whatever the operator's default is at that time. The chart does not default `imageName` for the main
+image starts on whatever the operator's default is at that time. Once `imageName` is in the values, never take it out: the field then leaves
+the Cluster and the operator puts in its default. The chart does not default `imageName` for the main
 Cluster: a new default could trigger a major upgrade on installs created under older operators.
 
 The same, by hand without values, is a recovery `Cluster` with `bootstrap.recovery.source` pointing at an

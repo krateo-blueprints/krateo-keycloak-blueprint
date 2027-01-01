@@ -71,6 +71,9 @@ metadata:
 spec:
   instances: {{ $c.instances }}
   imageName: {{ $img | quote }}
+  {{- with include "keycloak.dbServiceAccountName" (dict "key" "db.cloudnativepg.recovery.serviceAccount" "mode" (dig "serviceAccount" "operator" $r) "cluster" $name) }}
+  serviceAccountName: {{ . | quote }}
+  {{- end }}
   storage:
     size: {{ $c.storage.size | quote }}
     {{- with $c.storage.storageClass }}

@@ -274,3 +274,34 @@ Input: dict "c" (.Values.db.cloudnativepg).
 {{- fail "keycloak.http.certificate.enabled needs keycloak.instances of 2 or more (it is below 2 here; unset or 0 counts as 1): every renewal of the certificate restarts Keycloak, and with one instance sign-in is unavailable for the length of the restart and a sign-in in progress has to start over. Set keycloak.instances: 2 (the restart is then rolling), or keycloak.http.certificate.allowSingleInstance: true to accept the gap" -}}
 {{- end -}}
 {{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     keycloak.dbServiceAccountName -- spec.serviceAccountName of one database Cluster: nothing for "operator" (the default), the Cluster's own name
+     for "existing" and "create". Only that name: the operator gives its Role <cluster> once, to the account the Cluster has when it is created,
+     and goes back to the account <cluster> when the field is gone. With one name for all three words the rights are always there.
+     Parameters: key (for the message), mode, cluster. */}}
+{{- define "keycloak.dbServiceAccountName" -}}
+{{- if has .mode (list "existing" "create") }}{{ .cluster }}
+{{- else if not (eq (toString .mode) "operator") }}{{ fail (printf "%s must be operator, existing or create" .key) }}
+{{- end }}
+{{- end -}}
+
+{{/* ---------------------------------------------------------------------------------------
+     keycloak.dbServiceAccount -- the ServiceAccount of one database Cluster, for the word "create".
+     An account the operator made is taken over, not refused: that is the repair of a database whose account CloudNativePG 1.31 has closed. Plain Helm
+     asks for --take-ownership there. The account then still has the Cluster as its owner (ownerReference) and goes when the Cluster is deleted.
+     automountServiceAccountToken is written although true is Kubernetes' default: CloudNativePG 1.31 sets it to false while the word is "operator",
+     and Helm corrects only fields the chart states.
+     Parameters: root, cluster. */}}
+{{- define "keycloak.dbServiceAccount" -}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .cluster | quote }}
+  labels:
+    {{- include "keycloak.labels" .root | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+automountServiceAccountToken: true
+{{ end -}}

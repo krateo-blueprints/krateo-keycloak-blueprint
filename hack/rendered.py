@@ -2,8 +2,9 @@
 is quoted in the text says nothing about the object, so the parsed documents are compared, not the bytes."""
 import yaml
 
-# keycloak.shutdown is a default that older renders do not have: the gates that compare with one leave it out on both sides.
-NO_SHUTDOWN = ["--set", "keycloak.shutdown=null"]
+# keycloak.shutdown and keycloak.outgoingHttp are defaults that older renders do not have: the gates that compare with one leave them out
+# on both sides.
+NEWER_DEFAULTS_OFF = ["--set", "keycloak.shutdown=null", "--set", "keycloak.outgoingHttp=null"]
 
 
 def same(a, b):

@@ -4,6 +4,8 @@ release:
   namespace: keycloak-system
 templates:
   - templates/keycloak.yaml
+set:
+  keycloak.outgoingHttp: null
 tests:
   - it: by default a pod goes on answering for 5 seconds, and the timeout stays Keycloak's own
     asserts:

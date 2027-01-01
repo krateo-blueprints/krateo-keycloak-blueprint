@@ -8,6 +8,16 @@ and publishes:
 which the Keycloak CR (templates/keycloak.yaml) references. Requires the
 CloudNativePG operator installed cluster-wide (see README).
 */ -}}
+{{- /*
+A promoted restored Cluster needs imageName. While it was restored its image came from recovery.imageName; with recovery.enabled false and imageName
+empty the field would leave the same Cluster, the operator would fill in its own default and upgrade PostgreSQL to that major, without a way back.
+Seen in the values alone: recovery.clusterName is still there and is now the main one.
+*/ -}}
+{{- $rec := dig "recovery" dict .Values.db.cloudnativepg }}
+{{- $name := .Values.db.cloudnativepg.clusterName }}
+{{- if and $name (eq (toString (dig "clusterName" "" $rec)) $name) (not (dig "enabled" false $rec)) (not .Values.db.cloudnativepg.imageName) }}
+{{- fail (printf "db.cloudnativepg.imageName is empty, but %s is a restored Cluster that is now the main one. Set it to the image that Cluster runs now (kubectl get clusters.postgresql.cnpg.io %s -o jsonpath='{.spec.imageName}'; right after the restore that is recovery.imageName): without it CloudNativePG puts in its own default, which can be the next PostgreSQL major, without a way back" $name $name) }}
+{{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -28,6 +38,11 @@ spec:
   {{- end }}
   {{- with .Values.db.cloudnativepg.imageName }}
   imageName: {{ . | quote }}
+  {{- end }}
+  {{- /* Opt-in ServiceAccount of the database pods (CNPG spec.serviceAccountName), always the Cluster's own name.
+       Read with dig so an upgrade with --reuse-values from a release without the key renders unchanged. */ -}}
+  {{- with include "keycloak.dbServiceAccountName" (dict "key" "db.cloudnativepg.serviceAccount" "mode" (dig "serviceAccount" "operator" .Values.db.cloudnativepg) "cluster" .Values.db.cloudnativepg.clusterName) }}
+  serviceAccountName: {{ . | quote }}
   {{- end }}
   storage:
     size: {{ .Values.db.cloudnativepg.storage.size | quote }}

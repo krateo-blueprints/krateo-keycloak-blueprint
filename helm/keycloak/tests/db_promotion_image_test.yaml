@@ -1,0 +1,46 @@
+suite: image of a promoted restored Cluster
+templates:
+  - templates/cluster-cnpg.yaml
+release:
+  name: kc
+  namespace: keycloak-system
+tests:
+  - it: renders the defaults
+    asserts:
+      - notExists:
+          path: spec.imageName
+  - it: refuses a promoted restored Cluster without an image
+    set:
+      db.cloudnativepg.clusterName: keycloak-db-restored
+      db.cloudnativepg.recovery.clusterName: keycloak-db-restored
+      db.cloudnativepg.recovery.imageName: example.com/postgresql:18
+    asserts:
+      - failedTemplate:
+          errorPattern: "db.cloudnativepg.imageName is empty, but keycloak-db-restored is a restored Cluster that is now the main one. Set it to the image that Cluster runs now"
+  - it: takes the promotion with the image
+    set:
+      db.cloudnativepg.clusterName: keycloak-db-restored
+      db.cloudnativepg.recovery.clusterName: keycloak-db-restored
+      db.cloudnativepg.recovery.imageName: example.com/postgresql:18
+      db.cloudnativepg.imageName: example.com/postgresql:18
+    asserts:
+      - equal:
+          path: metadata.name
+          value: keycloak-db-restored
+      - equal:
+          path: spec.imageName
+          value: example.com/postgresql:18
+  - it: does not ask for an image when recovery.clusterName is another Cluster
+    set:
+      db.cloudnativepg.clusterName: keycloak-db-restored
+      db.cloudnativepg.recovery.clusterName: keycloak-db-other
+      db.cloudnativepg.recovery.imageName: example.com/postgresql:18
+    asserts:
+      - notExists:
+          path: spec.imageName
+  - it: does not ask for an image without a restored Cluster, whatever the main one is called
+    set:
+      db.cloudnativepg.clusterName: keycloak-db-restored
+    asserts:
+      - notExists:
+          path: spec.imageName

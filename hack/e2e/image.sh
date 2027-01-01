@@ -155,6 +155,9 @@ PY
   kc -n "$NS" get keycloak keycloak -o json > "$WK/cr-$ns.json"
   mo=$(jq -c '[.spec.additionalOptions[]?|select(.name=="metrics-enabled")|.value]' "$WK/cr-$ns.json")
   [ "$mo" = '["true"]' ] && pass "[$ns] spec.additionalOptions carries metrics-enabled=true exactly once" || fail "[$ns] metrics-enabled in spec.additionalOptions is $mo, want [\"true\"]"
+  # keycloak.outgoingHttp: the default limit for connecting reaches the server, as the one variable of that name in the pod
+  mo=$(kc -n "$NS" get pod keycloak-0 -o json | jq -c '[.spec.containers[0].env[]|select(.name=="KC_SPI_CONNECTIONS_HTTP_CLIENT__DEFAULT__ESTABLISH_CONNECTION_TIMEOUT_MILLIS")|.value]')
+  [ "$mo" = '["5000"]' ] && pass "[$ns] the pod gets the limit for outgoing connections (5000 ms)" || fail "[$ns] the limit for outgoing connections in the pod is $mo, want [\"5000\"]"
   # positive control: the conditions were read (a non-empty list holding Ready=True), so an empty answer below means "absent"
   conds=$(jq -r '[.status.conditions[]?]|length' "$WK/cr-$ns.json")
   jq -e '[.status.conditions[]?|select(.type=="Ready" and .status=="True")]|length==1' "$WK/cr-$ns.json" >/dev/null \
