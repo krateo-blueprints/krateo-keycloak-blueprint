@@ -646,6 +646,12 @@ itself archives: `recovery.archive.enabled`), never against the recovery source.
 such an identity (created in RustFS through its admin API), proves it cannot write, and asserts the bucket listing is unchanged
 after the restore.
 
+Also refuse the rest explicitly, with a `Deny` statement in the identity's policy: a `Deny` holds whatever else the identity is
+given, and whatever a storage service grants by default. For this identity, on the bucket and everything in it:
+`s3:PutObject`, `s3:DeleteObject`, `s3:DeleteObjectVersion`, `s3:PutObjectRetention`, `s3:PutObjectLegalHold`,
+`s3:BypassGovernanceRetention`, `s3:PutBucketObjectLockConfiguration`, `s3:PutLifecycleConfiguration` and
+`s3:PutBucketVersioning`. Then try one of them with the identity on a test object before you rely on it.
+
 **Copying a backup.** Copy the objects of one completed backup, `<serverName>/base/<backup-id>/`, with `backup.info` LAST (a
 copy interrupted before it is not a backup: the catalog entry is what makes it one), and the whole `<serverName>/wals/` tree,
 keeping the keys unchanged. A restore from a copy that lacks the first WAL the backup needs, or lacks `backup.info`, FAILS
