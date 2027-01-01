@@ -293,6 +293,7 @@ cat > "$WK/main-promote.yaml" <<YAML
 db:
   cloudnativepg:
     clusterName: keycloak-db-restored
+    imageName: "$SRC_IMG"
     serve: main
     recovery:
       enabled: false

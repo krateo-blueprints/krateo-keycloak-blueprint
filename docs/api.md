@@ -100,6 +100,7 @@ fields the chart sets:
 | `spec.bootstrapAdmin.user.secret` | `bootstrapAdmin.secret.name` | rendered only when `bootstrapAdmin.enabled` |
 | `spec.additionalOptions` | `keycloak.additionalOptions` | `{name, value}` list, omitted when empty |
 | `spec.additionalOptions` (`shutdown-delay`, `shutdown-timeout`) | `keycloak.shutdown.{delaySeconds,timeoutSeconds}` | how a pod stops; an entry of the same name in `keycloak.additionalOptions` wins |
+| `spec.additionalOptions` (`spi-connections-http-client--default--establish-connection-timeout-millis`) | `keycloak.outgoingHttp.connectTimeoutSeconds` | in milliseconds; an entry for the same option in `keycloak.additionalOptions` wins |
 | `spec.truststores.<name>` | `keycloak.truststores` | `{name, configMap or secret: {name, optional}}` list; one entry per authority, exactly one source each; omitted when empty |
 
 ### `Cluster` — the CloudNativePG database (cloudnativepg mode only)
@@ -114,6 +115,15 @@ owned by `db.cloudnativepg.owner`. CNPG then publishes, for a cluster named `<na
   `db.host`.
 
 The CNPG operator must be installed cluster-wide ([usage](./usage.md)).
+
+`spec.serviceAccountName` is rendered only when `db.cloudnativepg.serviceAccount` is `existing` or `create` (for the restored `Cluster`:
+`db.cloudnativepg.recovery.serviceAccount`), and is always the name of the `Cluster`, which is also the name the operator uses without the field.
+
+### `ServiceAccount` of the database (off by default)
+
+`v1` `ServiceAccount` (`templates/serviceaccount-cnpg.yaml`), named like the database Cluster, rendered only with `db.provider: cloudnativepg` and
+`db.cloudnativepg.serviceAccount: create` (restored database: `db.cloudnativepg.recovery.enabled` and `recovery.serviceAccount: create`). The Role and
+the RoleBinding for it are the operator's. It carries `helm.sh/resource-policy: keep`. An account of that name that the operator made is taken over.
 
 ### Secrets
 

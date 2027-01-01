@@ -52,6 +52,8 @@ try:
             "--set", "db.provider=external", "--set", "db.secret.password=pinned-db", "--set", "db.cloudnativepg.recovery.enabled=true", SK)
     refused("recovery without the ObjectStore kind", "db.cloudnativepg.recovery.enabled needs the kind ObjectStore",
             "--set", "db.cloudnativepg.recovery.enabled=true", "--set", "db.cloudnativepg.recovery.clusterName=keycloak-db-restored", SK)
+    refused("a promoted restored Cluster without an image", "db.cloudnativepg.imageName is empty, but keycloak-db-restored is a restored Cluster",
+            "--set", "db.cloudnativepg.clusterName=keycloak-db-restored", "--set", "db.cloudnativepg.recovery.clusterName=keycloak-db-restored", SK)
     refused("relativePath without a leading slash", 'keycloak.http.relativePath must start with "/" and must not end with "/"',
             "--set", "keycloak.http.relativePath=keycloak", SK)
     refused("relativePath with a trailing slash", 'keycloak.http.relativePath must start with "/" and must not end with "/"',

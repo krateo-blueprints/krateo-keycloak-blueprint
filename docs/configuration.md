@@ -41,6 +41,7 @@ double as the CR field reference.
 | `keycloak.scheduling` | `{}` (nothing rendered) | `spec.scheduling`, passed through: `priorityClassName`, `affinity`, `tolerations`, `topologySpreadConstraints`. See [Scheduling](#scheduling-keycloakscheduling). |
 | `keycloak.update.strategy` / `.revision` | `""` / `""` (nothing rendered) | `spec.update`: `RecreateOnImageChange`, `Auto` or `Explicit`; `revision` is required with `Explicit` and refused with any other strategy. See [Update strategy](#update-strategy-keycloakupdate). |
 | `keycloak.shutdown.delaySeconds` / `.timeoutSeconds` | `5` / unset | Keycloak's `shutdown-delay` and `shutdown-timeout`, rendered into `spec.additionalOptions`; unset leaves Keycloak's own default (1 and 10 seconds). Together they must be less than 30. See [How a pod stops](#how-a-pod-stops-keycloakshutdown). |
+| `keycloak.outgoingHttp.connectTimeoutSeconds` | `5` | how long Keycloak tries to connect to another service over HTTP, 0 to 60 whole seconds; `0` = no limit, nothing rendered. Rendered into `spec.additionalOptions` as `spi-connections-http-client--default--establish-connection-timeout-millis`. See [Connecting to other services](#connecting-to-other-services-keycloakoutgoinghttp). |
 | `keycloak.podDisruptionBudget.enabled` | `false` | render a `PodDisruptionBudget` for the Keycloak pods: `maxUnavailable: 1`, `unhealthyPodEvictionPolicy: AlwaysAllow`. The operator creates none. Needs Kubernetes 1.27 or later. Measured (kind, Kubernetes 1.35): with two instances a second eviction right after the first is refused (429) and a drain of a node with one Keycloak pod finishes with no failed sign-in request; with ONE instance `disruptionsAllowed` is 1, an eviction is accepted, and a drain finished in 2 seconds with the pod Ready and in 11 seconds with it not Ready (control: a budget of `minAvailable: 1` held the drain until it was stopped after 60 seconds). |
 | `keycloak.truststores` | `[]` (nothing rendered) | private certificate authorities for the connections Keycloak makes itself (a mail server, LDAP, an outside sign-in provider), in addition to the public ones it trusts anyway; rendered into `spec.truststores`. Entries `{name, configMap: {name, optional}}` or `{name, secret: {name, optional}}`, exactly one of the two. See below. |
 
@@ -128,7 +129,8 @@ publishes.
 | `db.cloudnativepg.clusterName` | `keycloak-db` | the `Cluster` name; drives the `<name>-rw` Service and `<name>-app` Secret the `Keycloak` CR consumes. Schema-required. |
 | `db.cloudnativepg.instances` | `1` | Postgres replicas. **`>=3` for HA in production.** Schema-required, `minimum: 1`. |
 | `db.cloudnativepg.owner` | `keycloak` | role that owns the database; also the `-app` Secret username. Schema-required. |
-| `db.cloudnativepg.imageName` | `""` | pin a Postgres image (e.g. `ghcr.io/cloudnative-pg/postgresql:17`); empty uses the CNPG default. In production set it to the live `kubectl get cluster <clusterName> -o jsonpath='{.status.image}'` (pinning the same string is a no-op); the chart has no default, because a new default could trigger a major upgrade on existing installs. |
+| `db.cloudnativepg.imageName` | `""` | pin a Postgres image (e.g. `ghcr.io/cloudnative-pg/postgresql:17`); empty uses the CNPG default. In production set it to the live `kubectl get cluster <clusterName> -o jsonpath='{.status.image}'` (pinning the same string is a no-op), **before an update of the operator**. **Once set, never take it out:** the operator then puts in its own default, which can be the next PostgreSQL major (19 with CloudNativePG 1.31), and there is no way back. Required after the promotion of a restored Cluster; the render refuses it otherwise while `recovery.clusterName` still names that Cluster. The chart has no default, because a new default could trigger a major upgrade on existing installs. |
+| `db.cloudnativepg.serviceAccount` | `operator` | who looks after the ServiceAccount of the database pods (CNPG `spec.serviceAccountName`): `operator` (renders nothing), `existing` or `create`. The last two keep the way back from CloudNativePG 1.31 to 1.30 open through the chart version alone. See "The ServiceAccount of the database" below. |
 | `db.cloudnativepg.storage.size` | `1Gi` | PVC size. |
 | `db.cloudnativepg.storage.storageClass` | `""` | storage class; empty uses the cluster default. |
 | `db.cloudnativepg.walStorage.{size,storageClass}` | `""` / `""` | a separate PVC for the WAL (CNPG `spec.walStorage`); `size` empty renders nothing, `storageClass` needs `size`. Can be added to a running cluster (the instance restarts; one instance means about 20 s without a database, so plan it), never removed again: CNPG refuses, and every later upgrade with the size empty fails. Also on the restored Cluster. See the README, "How big the database volume should be" |
@@ -153,6 +155,7 @@ publishes.
 | `db.cloudnativepg.backup.objectStore.alerts.runbook` | `""` | replaces the chart's runbook (read the `ContinuousArchiving` condition, `pg_stat_archiver` and the sidecar log; do not delete the pod) on both alerts; at most 3000 characters. |
 | `db.cloudnativepg.recovery.enabled` / `.clusterName` | `false` / `""` | render a SECOND Cluster, bootstrapped (`bootstrap.recovery`) from the object store through the barman-cloud plugin, next to the untouched main Cluster. `clusterName` is required and must differ from `db.cloudnativepg.clusterName`. |
 | `db.cloudnativepg.recovery.imageName` | `""` | **required when `recovery.enabled`** (the render refuses without it): the PostgreSQL image of the recovery Cluster. A physical restore cannot cross a PostgreSQL major and the operator's default image for new clusters may be newer than the source's (CloudNativePG 1.31: PostgreSQL 19). Use the source's: `kubectl get cluster <clusterName> -o jsonpath='{.status.image}'`. |
+| `db.cloudnativepg.recovery.serviceAccount` | `operator` | the same for the restored Cluster; not inherited from `db.cloudnativepg.serviceAccount`. Set it together with the restore. |
 | `db.cloudnativepg.recovery.source.objectStore` / `.source.serverName` | `""` / `""` | the ObjectStore to read (empty = this chart's own) and the source's folder in it (empty = the main clusterName). |
 | `db.cloudnativepg.recovery.source.store.enabled` | `false` | render a second, recovery-only `ObjectStore` `<clusterName>-recovery-source` with its own destination and credentials, and make `recovery.source.objectStore` default to it: a restore from a COPY of the archive in another bucket (for example a write-once, retention-locked one), while archiving keeps writing to `backup.objectStore`. Needs `recovery.enabled`; a different explicit `recovery.source.objectStore` is refused. Never archives, no retention. README: "Restoring from a copy in another bucket". |
 | `db.cloudnativepg.recovery.source.store.destinationPath` / `.endpointURL` / `.s3AddressingStyle` | `""` | `s3://` or `gs://` path of the copy (required when enabled); endpoint of an S3-compatible store; `auto`, `virtual` or `path`. The folder in the bucket is `recovery.source.serverName`. |
@@ -162,6 +165,44 @@ publishes.
 | `db.cloudnativepg.recovery.target.time` / `.lsn` / `.name` | `""` | the recovery target; at most one; none = the latest archived WAL. |
 | `db.cloudnativepg.recovery.archive.enabled` / `.serverName` | `false` / `""` | let the recovery Cluster archive to this chart's ObjectStore under its own serverName (default its clusterName); the source's and the main's serverName are refused. It also renders a ScheduledBackup `<recovery clusterName>-objectstore` for the restored Cluster (the settings of `backup.objectStore.scheduledBackup`); the same name the main template renders after the promotion, so the schedule is taken over. At promotion set `backup.objectStore.serverName` to the folder the restored database already uses (README, "Promoting the restored cluster"). |
 | `db.cloudnativepg.serve` | `main` | which Cluster the `Keycloak` CR connects to (its `-rw` host and `-app` Secret): `main` or `recovery`. `recovery` is refused unless `recovery.enabled`. |
+
+#### The ServiceAccount of the database
+
+The database pods run with a ServiceAccount named like their `Cluster`. One word says who looks after it; the name is always the same, so the rights
+(the operator's Role and RoleBinding) are always there.
+
+| word | what it does | for |
+|---|---|---|
+| `operator` | renders nothing: the operator generates and manages the account | the default |
+| `existing` | the `Cluster` names the account, which exists; the operator uses it and leaves it as it is | a database that exists already |
+| `create` | the same, and the chart makes the account, or takes over the one the operator made, and opens it (kept when the release is removed) | a new database, also a restored one; the repair below |
+
+**Why.** From CloudNativePG 1.31 on the operator sets `automountServiceAccountToken: false` on the accounts it manages and mounts the token in another
+way. CloudNativePG 1.30 does not know that: a pod it creates with such an account gets no token and does not start. An account that the `Cluster`
+names is left alone, so the way back to 1.30 stays open. It has to be set per database; the restored Cluster has its own key
+(`recovery.serviceAccount`).
+
+- **An existing database: set `existing` before the operator is updated to 1.31.** The database pods do not restart. Once 1.31 runs, the account is
+  closed already and `existing` leaves it closed: then use the repair.
+- **A new database: set `create` from the start.** With `existing` the operator waits for an account that nobody makes: no pod, the phase
+  `Unable to create required cluster objects` and a warning event `ServiceAccountNotFound`. Set `create` and it goes on.
+- **The repair: `create` for a database whose account the operator closed.** The chart takes the account over and opens it.
+  - The operator still runs 1.31: set `create`, then put the operator back to 1.30.
+  - The operator already runs 1.30 and the database does not start: set `create`, then delete the pod that does not start once
+    (`kubectl delete pod <clusterName>-1`), because a pod gets its token only when it is made. Putting the operator forward to 1.31 alone does not
+    help: it does not replace a pod that is not ready.
+  - Plain Helm stops with `exists and cannot be imported into the current release: invalid ownership metadata`. Add `--take-ownership` to that one
+    `helm upgrade` (Helm 3.17 or later). Through Krateo nothing more is needed.
+  - The account still has the `Cluster` as its owner, so it is removed when you delete the `Cluster`. If you make the `Cluster` again at once and it
+    reports `ServiceAccountNotFound`, change any value once more: the next upgrade makes the account again.
+- **Changing the word later** keeps the account and its rights. Changing to `operator` on 1.31 closes the account, and the way back is gone; changing an
+  account of the chart back to `create` opens it again. An older chart version ignores `db.cloudnativepg.serviceAccount`, which has the same effect as
+  `operator`; it refuses `recovery.serviceAccount`, so take that one out of your values first.
+- **Pull secrets.** The operator adds its own image pull secret only to accounts it manages. If your CloudNativePG operator uses one, add it to the
+  account the chart made.
+- **Versions.** The field exists from CloudNativePG 1.29.0 on; these words are meant for 1.30.1 or later. Check that it arrived:
+  `kubectl get clusters.postgresql.cnpg.io <clusterName> -o jsonpath='{.spec.serviceAccountName}'`.
+- **Who installs the chart** needs the right to read, create and change ServiceAccounts with `create`.
 
 ### `external` mode (`db.host`, `db.port`, `db.secret.*`)
 
@@ -322,6 +363,30 @@ Keycloak's own delay is 1 second, and that is too short. A node updates its rule
 - An image of your own with a Keycloak before 26.6 does not know these options: it ignores them without a message and starts as before, so the keys have no effect there (the operator passes options as environment variables, and Keycloak reads only the ones it knows).
 - The delay helps only a pod that is asked to stop. When a node or a pod disappears without warning, connections fail until the nodes notice, and a client port used in that moment can go on failing for about two minutes.
 - With one instance a restart still has a gap: the new pod starts only after the old one is gone.
+
+### Connecting to other services (`keycloak.outgoingHttp`)
+
+Keycloak itself sets no limit for how long it tries to open an HTTP connection to another service. When an address does not answer at all, the operating system gives up after about two minutes, and until then the request in Keycloak waits. `connectTimeoutSeconds` (5 by default) is that limit.
+
+What it covers: every HTTP connection of Keycloak's shared client:
+
+- back-channel sign-out (each client on its own, one after the other);
+- sign-in through outside providers (fetching tokens, user data and signing keys) and the sign-out there;
+- signing keys, request objects and metadata that clients publish under an address;
+- certificate checks (OCSP, revocation lists) and reCAPTCHA.
+
+What it does not cover:
+
+- LDAP, mail and the database: they have settings of their own;
+- how long a service may take to answer once it is connected: Keycloak limits that already (5 seconds without data, its default).
+
+Good to know:
+
+- A service that needs longer than the limit to accept a connection now fails after that time: for an outside sign-in provider this means that the sign-in fails. Set a higher value if you have one.
+- `0` means no limit: the option is not rendered and Keycloak behaves as it does on its own.
+- An entry for this option in `keycloak.additionalOptions` is kept and wins over the key here, with `value` or with `secret`, in both spellings Keycloak reads: `spi-connections-http-client--default--establish-connection-timeout-millis` and the older `spi-connections-http-client-default-establish-connection-timeout-millis`.
+- A change restarts Keycloak, one pod at a time with the operator's default update strategy.
+- Keycloak reads the option under this name from 26.3.0 on. An image of your own with an older Keycloak ignores it without a message and has no limit; there, use the older spelling in `keycloak.additionalOptions`.
 
 ### Options from a Secret
 

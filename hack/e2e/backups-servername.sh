@@ -95,6 +95,7 @@ p = sys.argv[1]
 v = yaml.safe_load(open(p))
 cn = v["db"]["cloudnativepg"]
 cn["clusterName"] = "keycloak-db-restored"
+cn["imageName"] = cn["recovery"]["imageName"]
 cn["recovery"]["enabled"] = False
 cn["recovery"]["archive"] = {"enabled": False}
 yaml.safe_dump(v, open(p, "w"), default_flow_style=False)
@@ -194,6 +195,7 @@ p = sys.argv[1]
 v = yaml.safe_load(open(p))
 cn = v["db"]["cloudnativepg"]
 cn["clusterName"] = "keycloak-db-restored"
+cn["imageName"] = cn["recovery"]["imageName"]
 cn["recovery"]["enabled"] = False
 yaml.safe_dump(v, open(p, "w"), default_flow_style=False)
 PY

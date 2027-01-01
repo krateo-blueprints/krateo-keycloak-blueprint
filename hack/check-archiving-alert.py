@@ -21,10 +21,10 @@ import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
 
-from rendered import NO_SHUTDOWN, same
+from rendered import NEWER_DEFAULTS_OFF, same
 
 API = "barmancloud.cnpg.io/v1/ObjectStore"
-PIN = ["--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned", *NO_SHUTDOWN]
+PIN = ["--set", "bootstrapAdmin.secret.password=pinned", "--set", "bootstrapAdmin.service.secret.clientSecret=pinned", *NEWER_DEFAULTS_OFF]
 P = "db.cloudnativepg.backup.objectStore."
 A = P + "alerts."
 S3 = [

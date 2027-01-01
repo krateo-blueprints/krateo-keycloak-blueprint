@@ -147,6 +147,16 @@ spec:
   {{- fail (printf "keycloak.shutdown: a Keycloak pod has %d seconds to stop, then it is killed and open requests are cut off. The delay (%d s) and the timeout (%d s) add up to %d: choose values that add up to less than %d (keycloak.shutdown.delaySeconds and .timeoutSeconds, or a shutdown-delay or shutdown-timeout entry of keycloak.additionalOptions)" $grace $seconds.delaySeconds $seconds.timeoutSeconds $sum $grace) }}
   {{- end }}
   {{- end }}
+  {{- /* keycloak.outgoingHttp.connectTimeoutSeconds: how long Keycloak tries to connect to another service, 0 = nothing rendered (Keycloak
+         has no limit then). An additionalOptions entry of the same name is kept as it is. So is one in the spelling before Keycloak 26.3 (single dashes): Keycloak still reads it, but the new
+         spelling wins over it, so the chart must not add its own next to it. */ -}}
+  {{- $connect := get (.Values.keycloak.outgoingHttp | default dict) "connectTimeoutSeconds" }}
+  {{- $connectOption := "spi-connections-http-client--default--establish-connection-timeout-millis" }}
+  {{- $ownConnect := false }}
+  {{- range $opts }}{{- if has (toString .name) (list $connectOption "spi-connections-http-client-default-establish-connection-timeout-millis") }}{{- $ownConnect = true }}{{- end }}{{- end }}
+  {{- if and (not $ownConnect) $connect }}
+  {{- $opts = append $opts (dict "name" $connectOption "value" (printf "%d" (mul (int $connect) 1000))) }}
+  {{- end }}
   {{- with .Values.keycloak.startupProbe }}
   startupProbe: {{ include "keycloak.yaml" (dict "key" "keycloak.startupProbe" "value" .) }}
   {{- end }}

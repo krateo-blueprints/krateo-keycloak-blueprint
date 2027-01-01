@@ -19,12 +19,12 @@ import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import yaml
 
-from rendered import NO_SHUTDOWN, same
+from rendered import NEWER_DEFAULTS_OFF, same
 
 CHART = Path("helm/keycloak")
 C = "keycloak.http.certificate"
 BASE = ["--set", "keycloak.image=ghcr.io/krateo-blueprints/krateo-keycloak:pinned-for-this-gate", "--set", "keycloak.ingress.enabled=false", "--set", "bootstrapAdmin.secret.password=pinned",
-        "--set", "bootstrapAdmin.service.secret.clientSecret=pinned", *NO_SHUTDOWN]
+        "--set", "bootstrapAdmin.service.secret.clientSecret=pinned", *NEWER_DEFAULTS_OFF]
 ON = ["--set", f"{C}.enabled=true", "--set", "keycloak.http.tlsSecretName=kc-tls"]
 errors = []
 work = Path(tempfile.mkdtemp(prefix="single-instance-"))

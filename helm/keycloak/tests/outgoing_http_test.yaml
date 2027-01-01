@@ -1,0 +1,132 @@
+suite: connecting to other services (keycloak.outgoingHttp)
+release:
+  name: kc
+  namespace: keycloak-system
+templates:
+  - templates/keycloak.yaml
+set:
+  keycloak.shutdown: null
+tests:
+  - it: by default Keycloak tries to connect for 5 seconds
+    asserts:
+      - equal:
+          path: spec.additionalOptions
+          value:
+            - name: metrics-enabled
+              value: "true"
+            - name: spi-connections-http-client--default--establish-connection-timeout-millis
+              value: "5000"
+
+  - it: 0 renders nothing (Keycloak's own behaviour)
+    set:
+      keycloak.outgoingHttp.connectTimeoutSeconds: 0
+    asserts: &nothing
+      - equal:
+          path: spec.additionalOptions
+          value:
+            - name: metrics-enabled
+              value: "true"
+
+  - it: without the key nothing is rendered (the values of an earlier release)
+    set:
+      keycloak.outgoingHttp: null
+    asserts: *nothing
+
+  - it: an own value is rendered in milliseconds
+    set:
+      keycloak.outgoingHttp.connectTimeoutSeconds: 60
+    asserts:
+      - contains:
+          path: spec.additionalOptions
+          content:
+            name: spi-connections-http-client--default--establish-connection-timeout-millis
+            value: "60000"
+          count: 1
+
+  - it: an entry of additionalOptions is kept and wins
+    set:
+      keycloak.outgoingHttp.connectTimeoutSeconds: 20
+      keycloak.additionalOptions:
+        - name: spi-connections-http-client--default--establish-connection-timeout-millis
+          value: "-1"
+    asserts:
+      - equal:
+          path: spec.additionalOptions
+          value:
+            - name: spi-connections-http-client--default--establish-connection-timeout-millis
+              value: "-1"
+            - name: metrics-enabled
+              value: "true"
+
+  - it: an entry from a Secret is kept and wins
+    set:
+      keycloak.additionalOptions:
+        - name: spi-connections-http-client--default--establish-connection-timeout-millis
+          secret:
+            name: my-keycloak-options
+            key: connect
+    asserts:
+      - equal:
+          path: spec.additionalOptions
+          value:
+            - name: spi-connections-http-client--default--establish-connection-timeout-millis
+              secret:
+                name: my-keycloak-options
+                key: connect
+            - name: metrics-enabled
+              value: "true"
+
+  - it: an entry in the spelling before Keycloak 26.3 is kept and wins (Keycloak would prefer the chart's)
+    set:
+      keycloak.additionalOptions:
+        - name: spi-connections-http-client-default-establish-connection-timeout-millis
+          value: "12000"
+    asserts:
+      - equal:
+          path: spec.additionalOptions
+          value:
+            - name: spi-connections-http-client-default-establish-connection-timeout-millis
+              value: "12000"
+            - name: metrics-enabled
+              value: "true"
+
+  - it: another option of the same client does not switch the limit off
+    set:
+      keycloak.additionalOptions:
+        - name: spi-connections-http-client--default--socket-timeout-millis
+          value: "8000"
+    asserts:
+      - contains:
+          path: spec.additionalOptions
+          content:
+            name: spi-connections-http-client--default--establish-connection-timeout-millis
+            value: "5000"
+
+  - it: the schema refuses a negative number
+    set:
+      keycloak.outgoingHttp.connectTimeoutSeconds: -1
+    asserts: &refused
+      - failedTemplate:
+          errorPattern: "/keycloak/outgoingHttp/connectTimeoutSeconds'"
+
+  - it: the schema refuses 61
+    set:
+      keycloak.outgoingHttp.connectTimeoutSeconds: 61
+    asserts: *refused
+
+  - it: the schema refuses a part of a second
+    set:
+      keycloak.outgoingHttp.connectTimeoutSeconds: 1.5
+    asserts: *refused
+
+  - it: the schema refuses a text
+    set:
+      keycloak.outgoingHttp.connectTimeoutSeconds: 5s
+    asserts: *refused
+
+  - it: the schema refuses an unknown key
+    set:
+      keycloak.outgoingHttp.readTimeoutSeconds: 5
+    asserts:
+      - failedTemplate:
+          errorPattern: "readTimeoutSeconds"
