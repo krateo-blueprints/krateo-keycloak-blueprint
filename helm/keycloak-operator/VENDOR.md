@@ -36,12 +36,14 @@ All four CRDs were verified **byte-identical** to upstream 26.8.3 on 2026-12-19.
    treatment as the other two (driven from `.Values.watchNamespaces`), and the upstream
    `kc.operator.keycloak.image` env (new in 26.8) is driven from `.Values.keycloakImage`
    together with `RELATED_IMAGE_KEYCLOAK`.
+5. The RoleBinding `keycloak-operator-view` (the cluster's built-in role `view`) is left out: the operator does not use it.
+   Checked by `hack/check-operator-rights.py`.
 
 Nothing else. Re-verify with:
 
     curl -sSL "$UPSTREAM/kubernetes.yml" | diff - templates/operator.yaml
 
-and expect only namespace, env and managed-by differences.
+and expect only the differences above.
 
 ## Provenance note
 

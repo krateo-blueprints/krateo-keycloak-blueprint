@@ -93,6 +93,13 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-operator-crds.py
 
+      # Every binding of keycloak-operator names a role the chart itself renders (upstream also binds the built-in role view).
+      - name: Gate the operator's rights (hack/check-operator-rights.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-operator-rights.py
+
       # keycloak.http.relativePath: hostname builds the issuer, the relative path is where Keycloak serves;
       # the chart refuses a mismatch, and this keeps that refusal and the rendering from regressing.
       - name: Gate keycloak.http.relativePath (hack/check-relative-path.py)

@@ -11,6 +11,10 @@ timestamp: 2026-08-11T00:00:00Z
 
 Curated history; release notes live in GitHub Releases.
 
+## 2027-01-02 — 0.24.0: the operator without the built-in role view
+
+**keycloak-operator**: the RoleBinding `keycloak-operator-view` is gone. It gave the operator the cluster's built-in role `view` in its namespace, and the operator does not use it: with an API server's audit log on, every one of its requests (install, realm import, changes of the Keycloak object, of a Secret and a ConfigMap, a restart, deleted objects, removal) was allowed by its other bindings, and without it nothing was refused. New gate `hack/check-operator-rights.py`: every binding of the chart names a role the chart brings. **keycloak**: unchanged. Upgrade and way back: nothing to do; an upgrade deletes the binding, going back makes it again, and no pod restarts for it.
+
 ## 2027-01-01 — 0.23.0: a database with two instances that survives the loss of a machine
 
 **keycloak**: new `db.cloudnativepg.affinity.podAntiAffinityType` and `.topologyKey` (default empty: nothing rendered), passed to the `Cluster`'s `spec.affinity`. Without them CloudNativePG only prefers different machines, so two instances can share one; `required` never allows that. Setting or changing it replaces every database pod once, the primary included.
