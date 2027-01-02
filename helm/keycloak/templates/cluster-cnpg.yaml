@@ -53,6 +53,11 @@ spec:
        unchanged; CNPG refuses to remove it once added (measured: "walStorage cannot be disabled once configured", README), so
        unsetting it makes every later helm upgrade fail until the setting is back. */ -}}
   {{- include "keycloak.walStorage" (dict "c" .Values.db.cloudnativepg) }}
+  {{- /* Opt-in: database pods on different machines (CNPG spec.affinity) and synchronous replication (CNPG spec.postgresql.synchronous),
+       and how the primary is replaced (CNPG spec.primaryUpdateMethod). Read with dig, so an upgrade with --reuse-values from a release without the keys renders unchanged. */ -}}
+  {{- include "keycloak.dbAffinity" (dict "c" .Values.db.cloudnativepg) }}
+  {{- include "keycloak.dbSynchronous" (dict "c" .Values.db.cloudnativepg) }}
+  {{- include "keycloak.dbPrimaryUpdateMethod" (dict "c" .Values.db.cloudnativepg) }}
   {{- /* Opt-in volume-snapshot backups (CNPG method volumeSnapshot): a `Backup` with
        method volumeSnapshot then snapshots the PVC through this VolumeSnapshotClass, and a new
        Cluster restores from it with bootstrap.recovery.volumeSnapshots. Read with dig so an upgrade

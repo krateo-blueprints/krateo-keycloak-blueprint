@@ -142,6 +142,20 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 hack/check-wal-storage.py
 
+      # db.cloudnativepg.affinity / .synchronous / .primaryUpdateMethod: off renders nothing, on reaches the main and the second Cluster; a setting where the loss of one
+      # of two instances would stop every write is refused.
+      - name: Gate the database instances (hack/check-db-instances.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-db-instances.py
+
+      - name: Negative control for the database instances gate (hack/check-db-instances-negative.py)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 hack/check-db-instances-negative.py
+
       # keycloak.truststores: a private certificate authority for Keycloak's outgoing connections. Off renders nothing and
       # equals origin/main; on reaches spec.truststores; both, neither, a repeated name or source are refused.
       - name: Gate keycloak.truststores (hack/check-truststores.py)

@@ -127,7 +127,10 @@ publishes.
 | key | default | effect |
 |---|---|---|
 | `db.cloudnativepg.clusterName` | `keycloak-db` | the `Cluster` name; drives the `<name>-rw` Service and `<name>-app` Secret the `Keycloak` CR consumes. Schema-required. |
-| `db.cloudnativepg.instances` | `1` | Postgres replicas. **`>=3` for HA in production.** Schema-required, `minimum: 1`. |
+| `db.cloudnativepg.instances` | `1` | PostgreSQL instances: one primary, the others standbys that can take over. For a database that has to survive the loss of a machine set 2 or more together with the next three keys; see "More than one database instance" below. Schema-required, `minimum: 1`. |
+| `db.cloudnativepg.primaryUpdateMethod` | `""` | how the primary is replaced when its pod has to change (CNPG `spec.primaryUpdateMethod`): `restart` in place, or `switchover`, where a standby becomes the primary first. Empty: nothing is rendered and the operator's default applies, `restart`. With one instance both are a restart. A change restarts nothing. Applies to every `Cluster` the chart renders. |
+| `db.cloudnativepg.affinity.podAntiAffinityType` / `.topologyKey` | `""` / `""` | how strictly the database pods are kept apart (CNPG `spec.affinity`): `required` never puts two of them in one place, `preferred` may. `topologyKey` is the node label that says what one place is; empty = the machine (`kubernetes.io/hostname`). Both empty: nothing is rendered and the operator's rule applies, `preferred` over machines. **A change replaces every database pod, the primary too.** Applies to every `Cluster` the chart renders. |
+| `db.cloudnativepg.synchronous.dataDurability` | `""` | synchronous replication (CNPG `spec.postgresql.synchronous`, method `any`, number 1): `preferred` (needs 2 instances) or `required` (needs 3). Empty: nothing is rendered, replication is asynchronous. A change restarts nothing. Applies to every `Cluster` the chart renders. |
 | `db.cloudnativepg.owner` | `keycloak` | role that owns the database; also the `-app` Secret username. Schema-required. |
 | `db.cloudnativepg.imageName` | `""` | pin a Postgres image (e.g. `ghcr.io/cloudnative-pg/postgresql:17`); empty uses the CNPG default. In production set it to the live `kubectl get cluster <clusterName> -o jsonpath='{.status.image}'` (pinning the same string is a no-op), **before an update of the operator**. **Once set, never take it out:** the operator then puts in its own default, which can be the next PostgreSQL major (19 with CloudNativePG 1.31), and there is no way back. Required after the promotion of a restored Cluster; the render refuses it otherwise while `recovery.clusterName` still names that Cluster. The chart has no default, because a new default could trigger a major upgrade on existing installs. |
 | `db.cloudnativepg.serviceAccount` | `operator` | who looks after the ServiceAccount of the database pods (CNPG `spec.serviceAccountName`): `operator` (renders nothing), `existing` or `create`. The last two keep the way back from CloudNativePG 1.31 to 1.30 open through the chart version alone. See "The ServiceAccount of the database" below. |
@@ -165,6 +168,109 @@ publishes.
 | `db.cloudnativepg.recovery.target.time` / `.lsn` / `.name` | `""` | the recovery target; at most one; none = the latest archived WAL. |
 | `db.cloudnativepg.recovery.archive.enabled` / `.serverName` | `false` / `""` | let the recovery Cluster archive to this chart's ObjectStore under its own serverName (default its clusterName); the source's and the main's serverName are refused. It also renders a ScheduledBackup `<recovery clusterName>-objectstore` for the restored Cluster (the settings of `backup.objectStore.scheduledBackup`); the same name the main template renders after the promotion, so the schedule is taken over. At promotion set `backup.objectStore.serverName` to the folder the restored database already uses (README, "Promoting the restored cluster"). |
 | `db.cloudnativepg.serve` | `main` | which Cluster the `Keycloak` CR connects to (its `-rw` host and `-app` Secret): `main` or `recovery`. `recovery` is refused unless `recovery.enabled`. |
+
+#### More than one database instance
+
+With `instances: 2` alone both pods can run on the same machine, and the standby may be a moment behind. Every
+replacement of the primary also takes the operator's default way, a restart in place. Three keys close these gaps:
+
+```yaml
+db:
+  cloudnativepg:
+    instances: 2
+    primaryUpdateMethod: switchover
+    affinity:
+      podAntiAffinityType: required
+    synchronous:
+      dataDurability: preferred
+```
+
+**What to choose.** For a sign-in service that has to survive the loss of a machine: exactly these values, on at least three machines that can run the
+database. `required` keeps the two instances apart, `switchover` turns a planned change from more than three minutes without writes into seconds, and
+`preferred` loses no confirmed write when the primary's machine dies. Its price is a wait of about 47 seconds when the standby's machine dies. Leave
+`dataDurability` empty only if that wait is worse for you than losing the last writes. Take `required` for `dataDurability` only with three or more
+instances, and only if no write may ever exist in one place alone. Run the database operator with two pods on different machines as well: the row about
+its only pod, under "Measured" below, shows why.
+
+**Different machines.** With `required` Kubernetes never puts two of these pods on one machine. If no other machine is free, the second pod stays
+`Pending` and the database runs with one instance until there is one, so plan at least one machine more than instances if the count should stay
+complete while a machine is away. A volume that exists on one machine only keeps its pod there, whatever the rule says.
+
+**Synchronous replication.** A write is confirmed only once the standby has it too, so no confirmed write is lost with the primary. With `preferred`
+the primary goes on alone when the standby is away: sign-in keeps working, and what is written in that time exists once. With `required` writes stop
+for as long as no standby is there; with two instances the loss of one would stop every sign-in, so the chart accepts `required` only from three on.
+
+- **The price of `preferred`:** the operator takes a standby off the list when its pod is not ready. A standby that stops in an orderly way leaves at
+  once. When its machine fails, Kubernetes notices only after a while (50 seconds with its own defaults), and until then writes wait, also those of
+  Keycloak. With asynchronous replication they would not. In the measurement below the sign-in tried every second was answered all the same.
+- **`required` on a database that has fewer than three instances today:** raise `instances` first, wait until the new ones are ready, then set the
+  word. In one step the writes wait until the first standby has copied the database.
+
+**How the primary is replaced.** A new image, other resources, a changed `affinity` or an update of the operator replaces every database pod, standbys
+first and the primary last. With `restart` (the operator's default) the primary stops in place: it first waits for open connections to end, up to the
+`smartShutdownTimeout` of its `Cluster` (180 seconds on databases made by CloudNativePG 1.30), and takes no new ones meanwhile. With `switchover` a
+standby that already runs the new pod becomes the primary, and the old one stops without that wait. With one instance there is nobody to switch to,
+so both words are a restart. The operator refuses a change of the image together with PostgreSQL parameters under `switchover`; this chart renders no
+parameters, so that only matters if you set some on the `Cluster` by other means.
+
+**Changing it on a database that is in use.** `instances`, `synchronous` and `primaryUpdateMethod` restart nothing; `affinity` replaces every pod.
+
+- **From one instance to two:** set `instances`, `primaryUpdateMethod: switchover`, `affinity` and `synchronous` in one upgrade. The operator first
+  makes the second instance, by the new rule, and waits until it is ready; only then does it replace the primary, by a switchover.
+- **Two instances already, without the keys:** set `primaryUpdateMethod: switchover` before `affinity`, or together with it.
+- **Back to a chart version without the keys:** that version takes all of them off at once, `primaryUpdateMethod` too, so the primary restarts in
+  place. First empty `affinity` with this version, wait until both instances are ready, then change the version: nothing is replaced in that step.
+  The instances and the data stay.
+
+**Disruption rule.** The operator makes a `PodDisruptionBudget` for the primary that never allows its eviction. With two or more instances a drain
+first makes another instance the primary and then goes on; with one instance it waits. The chart has no key for it: this is the right rule.
+
+**Measured** with `hack/e2e/db-instances.sh` on a test cluster (kind, Kubernetes 1.37 with its default times, PostgreSQL 18.6, 92 MB of data, two
+Keycloak pods, about 90 database writes and one sign-in a second), one run per operator version. Seconds are the longest time without a confirmed
+write; a sign-in is a token request with a password. Read them as a size, not as a promise: the volumes were in a folder that all machines share, so the
+time a storage system needs to move a volume is not in them.
+
+| a machine is lost or emptied, two instances on different machines | CloudNativePG 1.30.0 | CloudNativePG 1.31.0 |
+|---|---|---|
+| the primary's machine is drained | 7 s | 5 s |
+| the primary's machine dies, four cases each (synchronous or not, fast or slow line) | 70 to 75 s | 70 to 77 s |
+| the standby's machine dies, asynchronous | 0 s | 0 s |
+| the standby's machine dies, `preferred` | 48 s, no failed sign-in | 47 s, no failed sign-in |
+| the primary's machine dies and the operator's only pod was on it | 387 s | 380 s |
+| the same with two operator pods on different machines, the one that leads on the lost machine | 72 s | 73 s |
+| confirmed writes lost with the primary's machine, line to the standby 300 ms slower | asynchronous 18, `preferred` 0 | asynchronous 16, `preferred` 0 |
+
+When the primary's machine died, sign-ins failed for 73 to 92 seconds, and for 392 and 397 seconds with the operator's only pod on it. Only
+the operator makes a standby the primary, and Kubernetes starts its pod on another machine only after about six minutes. The operator's chart runs one
+pod by default. With two pods on different machines the other one leads after about 15 seconds, sign-ins failed for 73 and 80 seconds, and an update of
+the operator still works with two machines free. Two pods are better than keeping one pod away from the primary's machine: a pod is placed once, when it
+starts, and the primary moves. The values for the operator's own chart (two pods were measured with CloudNativePG 1.30.1, where a
+single pod took 387 s as well, and with 1.31.0; `matchLabelKeys` needs Kubernetes 1.31 or later):
+
+```yaml
+replicaCount: 2
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: kubernetes.io/hostname
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: cloudnative-pg
+        matchLabelKeys:
+          - pod-template-hash
+```
+
+| a planned change | CloudNativePG 1.30.0 | CloudNativePG 1.31.0 |
+|---|---|---|
+| one instance to two with all keys in one upgrade, `restart` | 196 s | 196 s |
+| the same with `switchover` | 8 s | 4 s |
+| two instances, `affinity` set, `restart` | 196 s | 196 s |
+| two instances, `affinity` set or emptied, `switchover` | 7 to 8 s | 3 to 5 s |
+| back to the chart version before, directly | 193 s | 193 s |
+| back in two steps: `affinity` emptied with `switchover`, then the chart version before | 7 s, then 0 s | 5 s, then 0 s |
+
+The databases were made by CloudNativePG 1.30.0 in both columns, so the 180 seconds of `smartShutdownTimeout` are in every `restart`. No planned change
+lost a confirmed write.
 
 #### The ServiceAccount of the database
 
