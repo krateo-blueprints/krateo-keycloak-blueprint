@@ -119,6 +119,9 @@ The CNPG operator must be installed cluster-wide ([usage](./usage.md)).
 `spec.serviceAccountName` is rendered only when `db.cloudnativepg.serviceAccount` is `existing` or `create` (for the restored `Cluster`:
 `db.cloudnativepg.recovery.serviceAccount`), and is always the name of the `Cluster`, which is also the name the operator uses without the field.
 
+`spec.affinity` (`podAntiAffinityType`, `topologyKey`) and `spec.postgresql.synchronous` (`method: any`, `number: 1`, `dataDurability`) are rendered
+only when `db.cloudnativepg.affinity` or `db.cloudnativepg.synchronous` is set, `spec.primaryUpdateMethod` only when `db.cloudnativepg.primaryUpdateMethod` is, on every `Cluster` the chart renders.
+
 ### `ServiceAccount` of the database (off by default)
 
 `v1` `ServiceAccount` (`templates/serviceaccount-cnpg.yaml`), named like the database Cluster, rendered only with `db.provider: cloudnativepg` and

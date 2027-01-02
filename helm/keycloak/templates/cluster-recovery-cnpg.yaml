@@ -80,6 +80,9 @@ spec:
     storageClass: {{ . | quote }}
     {{- end }}
   {{- include "keycloak.walStorage" (dict "c" $c) }}
+  {{- include "keycloak.dbAffinity" (dict "c" $c) }}
+  {{- include "keycloak.dbSynchronous" (dict "c" $c) }}
+  {{- include "keycloak.dbPrimaryUpdateMethod" (dict "c" $c) }}
   {{- if $arc.enabled }}
   plugins:
     - name: barman-cloud.cloudnative-pg.io

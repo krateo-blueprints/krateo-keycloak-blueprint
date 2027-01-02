@@ -446,6 +446,24 @@
                 "storageClass": { "type": "string", "maxLength": 253, "description": "StorageClass of the WAL volume; empty = cluster default. Needs size." }
               }
             },
+            "primaryUpdateMethod": { "type": "string", "enum": ["", "restart", "switchover"], "description": "How the primary is replaced when its pod has to change (CNPG spec.primaryUpdateMethod). Empty (default) = nothing rendered, the operator's default, restart: in place, after waiting for open connections. switchover: a standby becomes the primary first; with one instance like restart. Applies to every Cluster the chart renders." },
+            "affinity": {
+              "type": "object",
+              "description": "Database pods on different machines (CNPG spec.affinity); both empty (default) = nothing rendered, the operator's own rule (preferred). Changing it replaces every database pod. Applies to every Cluster the chart renders.",
+              "additionalProperties": false,
+              "properties": {
+                "podAntiAffinityType": { "type": "string", "enum": ["", "preferred", "required"], "description": "required: never two instances in one place; without a free one a pod stays Pending. preferred: the scheduler may still put them together." },
+                "topologyKey": { "type": "string", "maxLength": 317, "pattern": "^(([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-._A-Za-z0-9]*[A-Za-z0-9])?)?$", "description": "The node label that says what one place is; empty = the machine (kubernetes.io/hostname)." }
+              }
+            },
+            "synchronous": {
+              "type": "object",
+              "description": "Synchronous replication (CNPG spec.postgresql.synchronous, method any, number 1); empty (default) = asynchronous. Applies to every Cluster the chart renders.",
+              "additionalProperties": false,
+              "properties": {
+                "dataDurability": { "type": "string", "enum": ["", "preferred", "required"], "description": "preferred: needs 2 instances, the primary goes on alone when no standby is ready. required: needs 3 instances, writes wait for as long as no standby is there." }
+              }
+            },
             "backup": {
               "type": "object",
               "properties": {

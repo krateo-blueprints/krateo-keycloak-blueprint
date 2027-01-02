@@ -260,6 +260,74 @@ Input: dict "c" (.Values.db.cloudnativepg).
 {{- end -}}
 {{- end -}}
 
+{{- /*
+The CNPG spec.affinity block: how strictly the database pods are kept on different machines. Nothing is rendered while both keys are empty, and then
+the operator's own rule applies (preferred, over kubernetes.io/hostname). Every Cluster this chart renders gets the same block: they have the same
+number of instances, and a Cluster that later becomes the main one keeps its rule, so its primary does not restart for it.
+Input: dict "c" (.Values.db.cloudnativepg).
+*/ -}}
+{{- define "keycloak.dbAffinity" -}}
+{{- $a := dig "affinity" dict .c | default dict -}}
+{{- $type := $a.podAntiAffinityType | default "" -}}
+{{- if not (has $type (list "" "preferred" "required")) -}}
+{{- fail "db.cloudnativepg.affinity.podAntiAffinityType must be preferred or required (or empty: the operator's own rule, preferred)" -}}
+{{- end -}}
+{{- if or $type $a.topologyKey }}
+  affinity:
+    {{- with $type }}
+    podAntiAffinityType: {{ . | quote }}
+    {{- end }}
+    {{- with $a.topologyKey }}
+    topologyKey: {{ . | quote }}
+    {{- end }}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+The CNPG spec.postgresql.synchronous block: a write is confirmed only once one standby has it too. Only the word is a value; method any and number 1
+are fixed, so there is no combination in which the loss of ONE instance stops all writes:
+  preferred  needs two instances: a standby that is not ready leaves the list, and the primary goes on alone
+  required   needs three: with two, the loss of the standby would stop every write, and with it every sign-in
+Input: dict "c" (.Values.db.cloudnativepg).
+*/ -}}
+{{- define "keycloak.dbSynchronous" -}}
+{{- $s := dig "synchronous" dict .c | default dict -}}
+{{- $word := $s.dataDurability | default "" -}}
+{{- $n := int .c.instances -}}
+{{- if not (has $word (list "" "preferred" "required")) -}}
+{{- fail "db.cloudnativepg.synchronous.dataDurability must be preferred or required (or empty: asynchronous replication)" -}}
+{{- end -}}
+{{- if and $word (lt $n 2) -}}
+{{- fail (printf "db.cloudnativepg.synchronous.dataDurability is %s, but db.cloudnativepg.instances is %d: synchronous replication needs a second instance to confirm a write. Set instances to 2 or more, or leave dataDurability empty" $word $n) -}}
+{{- end -}}
+{{- if and (eq $word "required") (lt $n 3) -}}
+{{- fail (printf "db.cloudnativepg.synchronous.dataDurability is required, but db.cloudnativepg.instances is %d: when one of two instances is lost, every write would wait for it, and nobody could sign in. Set dataDurability to preferred, or instances to 3 or more" $n) -}}
+{{- end -}}
+{{- if $word }}
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: {{ $word | quote }}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+CNPG spec.primaryUpdateMethod: how the primary is replaced when its pod has to change. Nothing is rendered while the word is empty, and then the
+operator's default applies (restart). No combination is refused: with one instance the operator restarts it whatever the word says, and this chart
+renders no PostgreSQL parameters, which the operator refuses to change together with the image under switchover.
+Input: dict "c" (.Values.db.cloudnativepg).
+*/ -}}
+{{- define "keycloak.dbPrimaryUpdateMethod" -}}
+{{- $word := dig "primaryUpdateMethod" "" .c | default "" -}}
+{{- if not (has $word (list "" "restart" "switchover")) -}}
+{{- fail "db.cloudnativepg.primaryUpdateMethod must be restart or switchover (or empty: the operator's default, restart)" -}}
+{{- end -}}
+{{- if $word }}
+  primaryUpdateMethod: {{ $word | quote }}
+{{- end -}}
+{{- end -}}
+
 {{/* ---------------------------------------------------------------------------------------
      keycloak.checkCertificateInstances -- refuses a serving certificate (keycloak.http.certificate.enabled) with fewer
      than two instances, unless keycloak.http.certificate.allowSingleInstance is true. Every renewal changes the Secret the
